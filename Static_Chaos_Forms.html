@@ -1,0 +1,1477 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Contrarian Static: Forms</title>
+<meta name="claude:search" content="Interactive static field with conserved black, white, red and yellow particles. Mycelium, rivers and lightning grow in their own forms; at contact the matchup sets which structure is in front and weather bleeds into the losing structure.">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas#c { width: 100vw; height: 100vh; image-rendering: auto; cursor: none; }
+  #cursor { position: fixed; top: 0; left: 0; width: 26px; height: 26px; pointer-events: none; z-index: 20;
+    box-sizing: border-box; border-radius: 50%; box-shadow: 0 0 0 1px #000, 0 0 0 2px #fff; will-change: transform; }
+  #cursor.myc { border: 2px solid #ff3c3c; background: radial-gradient(circle, rgba(255,60,60,0.5) 0 2px, transparent 3px); }
+  #cursor.wat { border: 2px solid #3a8cff; background: rgba(58,140,255,0.18); border-radius: 40% 60% 50% 50%; }
+  #cursor.lit { width: 22px; height: 22px; border: none; border-radius: 0; background: #fff;
+    clip-path: polygon(45% 0, 70% 30%, 55% 35%, 90% 70%, 60% 65%, 50% 100%, 40% 70%, 15% 80%, 35% 50%, 10% 40%, 35% 35%); box-shadow: none; }
+  #cursor.done { border: 1px dashed #888; opacity: 0.4; }
+  #hint { position: fixed; bottom: 10px; left: 12px; color: #888; font: 14px monospace; pointer-events: none; }
+  .corner { position: fixed; bottom: 10px; font: 14px monospace; color: #ddd;
+    background: rgba(20,20,20,0.8); border: 1px solid #666; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  .corner:hover { background: rgba(60,60,60,0.9); }
+  #ratio { position: fixed; top: 12px; left: 12px; color: #aaa; font: 13px monospace; background: rgba(10,10,10,0.6);
+    padding: 6px 10px; border-radius: 6px; pointer-events: none; }
+  #darkBtn { right: 12px; }
+  #colorBtn { right: 150px; }
+  #structBtn { right: 300px; }
+  #panel { position: fixed; top: 12px; right: 12px; width: 230px; display: flex; flex-direction: column; gap: 8px;
+    font: 12px monospace; color: #ccc; z-index: 10; }
+  .box { background: rgba(12,12,12,0.85); border: 1px solid #555; border-radius: 6px; padding: 8px; }
+  .title { color: #fff; margin-bottom: 6px; }
+  .row { display: flex; align-items: center; gap: 6px; margin: 4px 0; flex-wrap: wrap; }
+  .row label { white-space: nowrap; }
+  input[type=range] { flex: 1; min-width: 120px; }
+  #pauseBtn { font: 14px monospace; color: #ddd; background: rgba(20,20,20,0.85); border: 1px solid #666;
+    border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+  #pauseBtn:hover { background: rgba(60,60,60,0.9); }
+  .big { font-size: 26px; color: #fff; }
+  #ratio, #prim { position: static !important; background: none !important; padding: 0 !important; border-radius: 0 !important; color: #ddd !important; font: 13px monospace !important; pointer-events: auto !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint"></div>
+<!-- counters now live in the control panel -->
+<div id="cursor" class="myc"></div>
+<div id="panel">
+  <div class="box">
+    <div class="title">Lighting</div>
+    <div class="row">Scale:
+      <label><input type="radio" name="s-light" value="30">30</label>
+      <label><input type="radio" name="s-light" value="60">60</label>
+      <label><input type="radio" name="s-light" value="3600">3600</label>
+    </div>
+    <div class="row">Force <span id="v-light">1.00x</span>
+      <input type="range" id="f-light" min="-2" max="2" step="0.05" value="1">
+    </div>
+  </div>
+  <div class="box">
+    <div class="title">Water</div>
+    <div class="row">Scale:
+      <label><input type="radio" name="s-water" value="30">30</label>
+      <label><input type="radio" name="s-water" value="60">60</label>
+      <label><input type="radio" name="s-water" value="3600">3600</label>
+    </div>
+    <div class="row">Force <span id="v-water">1.00x</span>
+      <input type="range" id="f-water" min="-2" max="2" step="0.05" value="1">
+    </div>
+  </div>
+  <div class="box">
+    <div class="title">Mycelium</div>
+    <div class="row">Scale:
+      <label><input type="radio" name="s-myc" value="30">30</label>
+      <label><input type="radio" name="s-myc" value="60">60</label>
+      <label><input type="radio" name="s-myc" value="3600">3600</label>
+    </div>
+    <div class="row">Force <span id="v-myc">1.00x</span>
+      <input type="range" id="f-myc" min="-2" max="2" step="0.05" value="1">
+    </div>
+  </div>
+  <div class="box">
+    <div class="title">Color weather</div>
+    <div class="row">Range <span id="v-range">8</span>
+      <input type="range" id="f-range" min="1" max="30" step="1" value="8">
+    </div>
+  </div>
+  <div class="box">
+    <div class="title">Sound pulse</div>
+    <div class="row">Pressure <span id="v-press">1.00x</span>
+      <input type="range" id="s-press" min="0" max="2" step="0.05" value="1">
+    </div>
+    <div class="row">Frequency <span id="v-freq">0.60 Hz</span>
+      <input type="range" id="s-freq" min="0.2" max="2" step="0.05" value="0.6">
+    </div>
+  </div>
+  <button id="pauseBtn">Pause</button>
+  <div class="box"><div class="title">Countdown</div><div id="timerTxt" class="big">60 s</div></div>
+  <div class="box"><div class="title">Black / White</div><div id="ratio"></div></div>
+  <div class="box"><div class="title">Primaries</div><div id="prim"></div></div>
+</div>
+<button id="structBtn" class="corner">Structure color: off</button>
+<button id="colorBtn" class="corner">Colors off</button>
+<button id="darkBtn" class="corner">Dark mode</button>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const hint = document.getElementById('hint');
+const darkBtn = document.getElementById('darkBtn');
+const colorBtn = document.getElementById('colorBtn');
+const structBtn = document.getElementById('structBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const cursorEl = document.getElementById('cursor');
+addEventListener('mousemove', e => { cursorEl.style.transform = `translate(${e.clientX - 13}px, ${e.clientY - 13}px)`; });
+const ovCanvas = document.createElement('canvas');   // combined mycelium alpha (strands + cluster bodies)
+const ovCtx = ovCanvas.getContext('2d', { willReadFrequently: true });
+
+const CELL = 3;
+const FINAL_MS = 60000;
+const FLOW_RAMP = 3000;
+const LOW = 3;
+const RIVER_R = 7, EDGE_R = 4, BOLT_R = 5;
+const NODE_MAX = 1500;
+const INF = 1e9;
+
+// Particle states: 0 black (absorber), 1 white (light), 2 red (sound), 3 yellow (water)
+const BLACK = 0, WHITE = 1, RED = 2, YELLOW = 3;
+// Matchup: Light beats Sound, Sound beats Water, Water beats Light
+function beats(a, b) {
+  return (a === WHITE && b === RED) || (a === RED && b === YELLOW) || (a === YELLOW && b === WHITE);
+}
+
+const SPEED = { 30: 0.7, 60: 2, 3600: 20 };
+const EL = ['light', 'water', 'myc'];
+const KIND = ['myc', 'water', 'light'];
+const NAMES = [
+  'Click to place the Sound (mycelium) center',
+  'Click to place the Water center',
+  'Click to place the Light center',
+  'Click to start a new field (R to clear)'
+];
+
+const scale = { light: 3600, water: 60, myc: 30 };
+const inten = { light: 1, water: 1, myc: 1 };
+let paused = false, colorOn = false, structNative = false, weatherRange = 8;
+
+// Structure layers. Element colors follow the matchup: mycelium = sound (red),
+// water = yellow, lightning = light (white).
+const NATIVE = { myc: '#ff3c3c', wat: '#3a8cff', lit: '#ffffff' };
+const NATIVE_RGB = { myc: [255, 60, 60], wat: [58, 140, 255], lit: [255, 255, 255] };
+
+let cols, rows, img, out, ident;
+let lay;                               // { myc, wat, lit } canvases
+let mycAll, mycAllCtx;                 // myc layer plus cluster bodies, for alpha reads
+let rv, my, bw, lw, lh, phiLow, distF, dq, contact, lock, ctype, wcol, mixAmt;
+let waves = [];
+let centers = [], clickT = [null, null, null];
+let rivers = [], tips = [], nodes = [], edges = [];
+let boltsW = [], revW = 0, lightClock = 0;
+let S = null, Wc = null, L = null;
+let drift = { x: 0, y: 0 };
+let simT = 0, startSim = null, prog = 0, t = 0;
+let done = false, dirty = true, inverted = false;
+let counts = [0, 0, 0, 0];
+let GAIN = 0, ACC = 1, WAVE = 0, URG = 1, lastLakeR = 0;
+let soundP = 1, soundF = 0.6;
+let fence = null, lakeReady = false, pools = [], JOLT = 0, prim = [0, 0, 0], fenceFill = 0;
+let movesCount = 0, quietFrames = 0;
+let PHI = 0, GX = 0, GY = 0, FXo = 0, FYo = 0;
+
+function mkCh(n) {
+  return { W: new Float32Array(n), FX: new Float32Array(n), FY: new Float32Array(n),
+           AX: new Float32Array(n), AY: new Float32Array(n) };
+}
+function clearCh(ch) { ch.W.fill(0); ch.FX.fill(0); ch.FY.fill(0); ch.AX.fill(0); ch.AY.fill(0); }
+
+function mkLayer(color) {
+  const c = document.createElement('canvas');
+  c.width = cols; c.height = rows;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.lineCap = 'round'; x.lineJoin = 'round';
+  return { c, ctx: x, color };
+}
+
+function resize() {
+  canvas.width = Math.ceil(innerWidth / CELL);
+  canvas.height = Math.ceil(innerHeight / CELL);
+  cols = canvas.width; rows = canvas.height;
+  ovCanvas.width = cols; ovCanvas.height = rows;
+  img = ctx.createImageData(cols, rows);
+  out = img.data;
+  const n = cols * rows;
+  ident = new Uint8Array(n);
+  for (let i = 0; i < n; i++) ident[i] = Math.random() < 0.5 ? WHITE : BLACK;
+  lay = { myc: mkLayer(NATIVE.myc), wat: mkLayer(NATIVE.wat), lit: mkLayer(NATIVE.lit) };
+  mycAll = document.createElement('canvas');
+  mycAll.width = cols; mycAll.height = rows;
+  mycAllCtx = mycAll.getContext('2d', { willReadFrequently: true });
+  rv = mkCh(n); my = mkCh(n); bw = mkCh(n);
+  lw = Math.ceil(cols / LOW); lh = Math.ceil(rows / LOW);
+  phiLow = new Float32Array(lw * lh);
+  distF = new Int32Array(n);
+  dq = new Int32Array(n);
+  contact = new Uint8Array(n);
+  lock = new Uint8Array(n);
+  ctype = new Uint8Array(n);
+  wcol = new Uint8Array(n);
+  mixAmt = new Float32Array(n);
+  reset(true);
+}
+addEventListener('resize', resize);
+
+function clearLayers() {
+  for (const k of ['myc', 'wat', 'lit']) lay[k].ctx.clearRect(0, 0, cols, rows);
+}
+
+function reset(soft) {
+  centers = []; clickT = [null, null, null];
+  S = Wc = L = null; drift = { x: 0, y: 0 };
+  waves = [];
+  clearCh(rv); clearCh(my); clearCh(bw);
+  contact.fill(0);
+  lock.fill(0);
+  fence = null; lakeReady = false; pools = [];
+  waterTree = []; wtIdx = 0;
+  movesCount = 0; quietFrames = 0;
+  rivers = []; tips = []; nodes = []; edges = [];
+  boltsW = []; revW = 0; lightClock = 0;
+  clearLayers();
+  simT = 0; startSim = null; prog = 0; t = 0;
+  done = false; dirty = true; lastLakeR = 0;
+  canvas.style.filter = '';
+  if (!soft) resize();
+}
+
+// ---- Interference weather ----
+function addWaves(p, n) {
+  for (let j = 0; j < n; j++) {
+    const th = Math.random() * Math.PI * 2;
+    const k = 2 * Math.PI / (18 + Math.random() * 42);
+    waves.push({
+      kx: k * Math.cos(th), ky: k * Math.sin(th),
+      phi: Math.random() * Math.PI * 2,
+      w: (0.002 + Math.random() * 0.008) * (Math.random() < 0.5 ? -1 : 1),
+      a: (0.6 + Math.random() * 0.4) / Math.sqrt(n),
+      ox: p.x, oy: p.y
+    });
+  }
+}
+
+function fieldAt(x, y) {
+  let ph = 0, gx = 0, gy = 0;
+  for (const w of waves) {
+    const th = w.kx * x + w.ky * y + w.phi + w.w * t;
+    const env = w.a * (0.4 + 0.6 * Math.exp(-Math.hypot(x - w.ox, y - w.oy) / 250));
+    const c = Math.cos(th), s = Math.sin(th);
+    ph += env * c;
+    gx -= env * w.kx * s;
+    gy -= env * w.ky * s;
+  }
+  PHI = ph; GX = gx; GY = gy;
+}
+
+function updateLowField() {
+  for (let ly = 0; ly < lh; ly++) for (let lx = 0; lx < lw; lx++) {
+    fieldAt(lx * LOW, ly * LOW);
+    phiLow[ly * lw + lx] = PHI;
+  }
+}
+
+function phiAt(i) {
+  const x = i % cols, y = (i / cols) | 0;
+  return phiLow[((y / LOW) | 0) * lw + ((x / LOW) | 0)];
+}
+
+function countStates() {
+  const c = [0, 0, 0, 0];
+  for (let i = 0; i < ident.length; i++) c[ident[i]]++;
+  return c;
+}
+
+// ---- Clicks ----
+canvas.addEventListener('mousedown', e => {
+  if (done || centers.length >= 3) reset(false);
+  const p = { x: e.clientX / CELL, y: e.clientY / CELL };
+  const k = centers.length;
+  const kind = KIND[k];
+  centers.push({ kind, x: p.x, y: p.y });
+  clickT[k] = simT;
+  counts = countStates();   // black and white are locked at each click
+
+  if (kind === 'myc') {
+    startSim = simT;
+    S = p;
+    addWaves(p, 5);
+    updateLowField();
+    // Hidden color identities: set now, shown only where structures touch
+    for (let i = 0; i < ident.length; i++) {
+      const phi = phiAt(i);
+      if (ident[i] === WHITE && phi > 1.2) ident[i] = RED;
+      else if (ident[i] === BLACK && phi < -1.2) ident[i] = YELLOW;
+    }
+    counts = countStates();
+    for (let s = 0; s < 6; s++) {
+      const a = Math.random() * Math.PI * 2, r = Math.random() * 30;
+      const n = addNode(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r);
+      if (n) for (let q = 0; q < 2; q++)
+        tips.push({ x: n.x, y: n.y, dir: Math.random() * 6.28, age: 0, phase: Math.random() * 6.28, node: n, path: [] });
+    }
+  } else if (kind === 'water') {
+    Wc = p;
+    const dx = p.x - centers[0].x, dy = p.y - centers[0].y, dl = Math.hypot(dx, dy) || 1;
+    drift = { x: dx / dl, y: dy / dl };
+    addWaves(p, 4);
+    buildFence(p);
+    waterTree = buildWaterTree(p.x, p.y); wtIdx = 0;
+    floodClaim(p);
+    // Claimed black is moved into the lake boundary at once, and the rest of the lake fills in
+    for (let s = 0; s < 3; s++) solidifyFence();
+    expandWater();
+    for (let r = 0; r < 3; r++) {
+      const a = r / 3 * Math.PI * 2 + Math.random() * 0.5;
+      // no painted spokes: the streams are drawn only by the black they claim
+      rivers.push({ main: r === 0, x: p.x + Math.cos(a) * 12, y: p.y + Math.sin(a) * 12,
+                    dir: a + (Math.random() - 0.5) * 0.6, age: 0, phase: Math.random() * 6.28 });
+    }
+  } else {
+    L = p;
+    lightClock = 1e6;   // the strike appears at once, like a camera flash
+    addWaves(p, 3);
+    const segs = [];
+    // Mix of long and short bolts
+    for (let q = 0; q < 3; q++) {
+      const len = 1800 + Math.random() * 600;
+      growBolt(p.x, p.y, q * 2.094 + Math.random() * 0.5, len, 0, segs, p, 0);
+    }
+    segs.sort((a, b) => a.d - b.d);
+    boltsW = segs; revW = 0;
+    lay.lit.ctx.fillStyle = NATIVE.lit;
+    lay.lit.ctx.beginPath();
+    lay.lit.ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
+    lay.lit.ctx.fill();
+  }
+  canvas.style.filter = 'blur(' + (0.5 + 0.8 * centers.length) + 'px) contrast(' + (1 + 0.2 * centers.length) + ')';
+  dirty = true;
+});
+addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') reset(false); });
+
+darkBtn.addEventListener('click', () => {
+  inverted = !inverted;
+  darkBtn.textContent = inverted ? 'Light mode' : 'Dark mode';
+  dirty = true;
+});
+colorBtn.addEventListener('click', () => {
+  colorOn = !colorOn;
+  colorBtn.textContent = colorOn ? 'Colors on' : 'Colors off';
+  dirty = true;
+});
+structBtn.addEventListener('click', () => {
+  structNative = !structNative;
+  structBtn.textContent = structNative ? 'Structure color: native' : 'Structure color: off';
+  dirty = true;
+});
+
+// ---- Control panel ----
+function setScale(el, v) {
+  const old = scale[el];
+  if (old === v) return;
+  for (const o of EL) if (o !== el && scale[o] === v) scale[o] = old;
+  scale[el] = v;
+  syncPanel();
+  dirty = true;
+}
+function syncPanel() {
+  for (const el of EL) for (const v of [30, 60, 3600]) {
+    document.querySelector(`input[name="s-${el}"][value="${v}"]`).checked = scale[el] === v;
+  }
+}
+for (const el of EL) {
+  for (const v of [30, 60, 3600]) {
+    document.querySelector(`input[name="s-${el}"][value="${v}"]`)
+      .addEventListener('change', () => setScale(el, v));
+  }
+  const slider = document.getElementById(`f-${el}`);
+  const label = document.getElementById(`v-${el}`);
+  slider.addEventListener('input', () => {
+    inten[el] = parseFloat(slider.value);
+    label.textContent = inten[el].toFixed(2) + 'x';
+    dirty = true;
+  });
+}
+const pSlider = document.getElementById('s-press'), pLabel = document.getElementById('v-press');
+pSlider.addEventListener('input', () => { soundP = parseFloat(pSlider.value); pLabel.textContent = soundP.toFixed(2) + 'x'; dirty = true; });
+const fSlider = document.getElementById('s-freq'), fLabel = document.getElementById('v-freq');
+fSlider.addEventListener('input', () => { soundF = parseFloat(fSlider.value); fLabel.textContent = soundF.toFixed(2) + ' Hz'; dirty = true; });
+const rangeSlider = document.getElementById('f-range');
+const rangeLabel = document.getElementById('v-range');
+rangeSlider.addEventListener('input', () => {
+  weatherRange = parseInt(rangeSlider.value, 10);
+  rangeLabel.textContent = weatherRange;
+});
+syncPanel();
+pauseBtn.addEventListener('click', () => {
+  paused = !paused;
+  pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+  dirty = true;
+});
+
+// ---- Drawing helpers ----
+// Rivers: a soft wide bank under a narrower core, so they read as flowing streams
+function strokeRiver(layer, x0, y0, x1, y1, w) {
+  const c = layer.ctx;
+  c.lineCap = 'butt';
+  c.strokeStyle = layer.color;
+  c.globalAlpha = 0.35;
+  c.lineWidth = w * 2.4;
+  c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+  c.globalAlpha = 1;
+  c.lineWidth = w;
+  c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+  c.lineCap = 'round';
+}
+
+// ---- Lightning: long straight runs, sharp jagged turns, forks ----
+function growBolt(x, y, a, lenCells, depth, segs, origin, traveled0) {
+  let cx = x, cy = y, traveled = traveled0;
+  while (traveled < lenCells) {
+    // A straight run, then a turn: sometimes a sharp jag, usually a small bend
+    const run = 6 + Math.random() * 10;
+    const nx = cx + Math.cos(a) * run, ny = cy + Math.sin(a) * run;
+    const d = Math.hypot(cx - origin.x, cy - origin.y);
+    const frac = traveled / lenCells;
+    const taper = frac > 0.75 ? Math.max(0.3, 1 - (frac - 0.75) * 2.8) : 1;
+    const w = Math.max(0.5, 6 * Math.exp(-d / 320)) * (1 - depth * 0.22) * taper;
+    segs.push({ x0: cx, y0: cy, x1: nx, y1: ny, d, w });
+    if (depth < 4 && Math.random() < 0.18 * (1 - depth * 0.2) && lenCells - traveled > 60)
+      growBolt(cx, cy, a + (Math.random() < 0.5 ? 1 : -1) * (0.6 + Math.random() * 0.8),
+               (lenCells - traveled) * (0.3 + Math.random() * 0.3), depth + 1, segs, origin, 0);
+    a += Math.random() < 0.4 ? (Math.random() - 0.5) * 1.6 : (Math.random() - 0.5) * 0.15;
+    traveled += run;
+    cx = nx; cy = ny;
+  }
+}
+
+// Lightning passing a structure recolors its black particles by trading places with a colored particle
+function recolorNear(mx, my_) {
+  for (let k = 0; k < 2; k++) {
+    const x = Math.round(mx + (Math.random() * 2 - 1) * BOLT_R);
+    const y = Math.round(my_ + (Math.random() * 2 - 1) * BOLT_R);
+    if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    const i = y * cols + x;
+    if (ident[i] !== BLACK || distF[i] > 2) continue;
+    const want = phiAt(i) > 0 ? RED : YELLOW;
+    const N = cols * rows;
+    for (let tries = 0; tries < 300; tries++) {
+      const j = (Math.random() * N) | 0;
+      if (ident[j] === want) { ident[i] = want; ident[j] = BLACK; break; }
+    }
+  }
+}
+
+function splatCh(ch, x0, y0, x1, y1, r, directional) {
+  const sx = (x0 + x1) / 2, sy = (y0 + y1) / 2;
+  let flx = 0, fly = 0;
+  if (directional) {
+    const fl = Math.hypot(x0 - x1, y0 - y1) || 1;
+    flx = (x0 - x1) / fl; fly = (y0 - y1) / fl;
+  }
+  const xa = Math.max(0, Math.floor(sx - r)), xb = Math.min(cols - 1, Math.ceil(sx + r));
+  const ya = Math.max(0, Math.floor(sy - r)), yb = Math.min(rows - 1, Math.ceil(sy + r));
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+    const dx = x - sx, dy = y - sy, d = Math.hypot(dx, dy);
+    if (d > r) continue;
+    const i = y * cols + x;
+    const w = 1 - d / r;
+    if (w > ch.W[i]) {
+      ch.W[i] = w;
+      ch.AX[i] = d > 0 ? dx / d : 0;
+      ch.AY[i] = d > 0 ? dy / d : 0;
+      if (directional) { ch.FX[i] = flx; ch.FY[i] = fly; }
+    }
+  }
+}
+
+const WAVE_SPEED = 150;
+function waveAt(x, y) {
+  if (!S || clickT[0] === null) return 0;
+  const d = Math.hypot(x - S.x, y - S.y);
+  const sp = WAVE_SPEED / (0.15 + 1.6 * soundF);
+  const ph = (d - ((simT - clickT[0]) / 1000) * WAVE_SPEED) / sp;
+  return Math.pow(0.5 + 0.5 * Math.cos(2 * Math.PI * ph), 6) * Math.exp(-d / 1400);
+}
+function advanceLightning() {
+  const reach = lightClock * 2.2;
+  while (revW < boltsW.length && boltsW[revW].d <= reach) {
+    const s = boltsW[revW++];
+    splatCh(bw, s.x0, s.y0, s.x1, s.y1, BOLT_R, false);
+    const c = lay.lit.ctx;
+    c.strokeStyle = NATIVE.lit;
+    c.lineWidth = s.w * (1 + 0.8 * waveAt(s.x0, s.y0));   // the wave flashes the bolt wider as it passes
+    c.beginPath(); c.moveTo(s.x0, s.y0); c.lineTo(s.x1, s.y1); c.stroke();
+    recolorNear((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2);
+  }
+}
+
+// Structures grow only by pulling in black: free (unlocked) black pixels within radius r
+function freeBlackNear(x, y, r) {
+  let c = 0;
+  const xi = Math.round(x), yi = Math.round(y);
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    const xx = xi + dx, yy = yi + dy;
+    if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue;
+    const i = yy * cols + xx;
+    if (ident[i] === BLACK && !lock[i]) c++;
+  }
+  return c;
+}
+
+// Lock up to n free black pixels near (x, y): the structure takes them in and holds them
+function captureNear(x, y, r, n, owner = 1) {
+  let got = 0;
+  const xi = Math.round(x), yi = Math.round(y);
+  for (let dy = -r; dy <= r && got < n; dy++) for (let dx = -r; dx <= r && got < n; dx++) {
+    const xx = xi + dx, yy = yi + dy;
+    if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue;
+    const i = yy * cols + xx;
+    if (ident[i] === BLACK && !lock[i]) { lock[i] = owner; got++; }
+  }
+}
+
+// Condensation: a particle with no like neighbors slides next to a group of its own color, like droplets forming in a cloud
+function sameNear(idx, v) {
+  const x = idx % cols, y = (idx / cols) | 0;
+  let c = 0;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    if (!dx && !dy) continue;
+    const nx = x + dx, ny = y + dy;
+    if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+    if (ident[ny * cols + nx] === v) c++;
+  }
+  return c;
+}
+
+function condense(count) {
+  const N = cols * rows;
+  for (let k = 0; k < count; k++) {
+    const i = (Math.random() * N) | 0;
+    if (lock[i]) continue;
+    const v = ident[i];
+    if (sameNear(i, v) >= 2) continue;
+    const x = i % cols, y = (i / cols) | 0;
+    let best = -1, bs = -1;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      const j = ny * cols + nx;
+      if (lock[j] || ident[j] === v) continue;
+      const s = sameNear(j, v);
+      if (s > bs) { bs = s; best = j; }
+    }
+    if (best >= 0 && bs >= 3) { const tmp = ident[i]; ident[i] = ident[best]; ident[best] = tmp; }
+  }
+}
+
+// The second click lays an irregular fence around the water center. The black inside it is claimed by water.
+function inPoly(x, y, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+function buildFence(p) {
+  let nb = 0;
+  for (let dy = -14; dy <= 14; dy++) for (let dx = -14; dx <= 14; dx++) {
+    const xx = Math.round(p.x) + dx, yy = Math.round(p.y) + dy;
+    if (xx >= 0 && yy >= 0 && xx < cols && yy < rows && ident[yy * cols + xx] === BLACK) nb++;
+  }
+  // The fence scales with how much black is near the click
+  const sc = 0.6 + 1.6 * (nb / (Math.PI * 14 * 14));
+  const K = 28, pts = [];
+  for (let k = 0; k < K; k++) {
+    const a = k / K * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+    const r = (7 + 3 * Math.sin(3 * a + 1.3) + 2 * Math.sin(5 * a + 0.4) + 2 * Math.random()) * sc;
+    pts.push([p.x + Math.cos(a) * r, p.y + Math.sin(a) * r]);
+  }
+  const c = lay.wat.ctx;
+  c.strokeStyle = lay.wat.color;
+  c.lineWidth = 1.5;
+  c.beginPath();
+  c.moveTo(pts[0][0], pts[0][1]);
+  for (let k = 1; k <= K; k++) { const q = pts[k % K]; c.lineTo(q[0], q[1]); }
+  c.stroke();
+  const R = 16;
+  const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+  fence = { pts, x0: Math.floor(Math.min(...xs)) - 1, x1: Math.ceil(Math.max(...xs)) + 1, y0: Math.floor(Math.min(...ys)) - 1, y1: Math.ceil(Math.max(...ys)) + 1 };
+  lakeReady = false;
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    const x = Math.round(p.x) + dx, y = Math.round(p.y) + dy;
+    if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    if (!inPoly(x + 0.5, y + 0.5, pts)) continue;
+    const i = y * cols + x;
+    if (ident[i] === BLACK && !lock[i]) lock[i] = 2;
+  }
+}
+
+// Small pools form where water-claimed black has gathered densely
+function spawnPoolLake() {
+  const N = cols * rows;
+  for (let k = 0; k < 200; k++) {
+    const i = (Math.random() * N) | 0;
+    if (lock[i] !== 2) continue;
+    const x = i % cols, y = (i / cols) | 0;
+    let c = 0;
+    for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue;
+      if (lock[yy * cols + xx] === 2) c++;
+    }
+    if (c > 40) {
+      const R = 3 + Math.random() * 2;
+      const cx = lay.wat.ctx;
+      cx.fillStyle = lay.wat.color;
+      cx.beginPath();
+      for (let a = 0; a <= 12; a++) {
+        const aa = a / 12 * Math.PI * 2, rr = R * (0.7 + 0.3 * Math.random());
+        const px = x + Math.cos(aa) * rr, py = y + Math.sin(aa) * rr;
+        if (a === 0) cx.moveTo(px, py); else cx.lineTo(px, py);
+      }
+      cx.closePath();
+      pools.push({ x, y, R });
+      floodClaim({ x, y });   // the pool's connected black is absorbed into it
+      cx.fill();
+      for (let dy = -Math.ceil(R); dy <= Math.ceil(R); dy++) for (let dx = -Math.ceil(R); dx <= Math.ceil(R); dx++) {
+        if (dx * dx + dy * dy > R * R) continue;
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue;
+        const j = yy * cols + xx;
+        if (ident[j] === BLACK && !lock[j]) lock[j] = 2;
+      }
+      return;
+    }
+  }
+}
+
+// Battle for mass at contact: the matchup winner takes the loser's pixels (sound beats water, water beats light, light beats sound)
+function battle() {
+  const n = cols * rows;
+  for (let k = 0; k < 6000; k++) {
+    const i = (Math.random() * n) | 0;
+    const ct = ctype[i];
+    if (!ct) continue;
+    if (ct === 1 && lock[i] === 2 && Math.random() < 0.1) lock[i] = 1;
+    else if (ct === 2 && lock[i] === 1 && Math.random() < 0.05) lock[i] = 0;
+    else if (ct === 3 && !lock[i] && ident[i] === BLACK && Math.random() < 0.05) lock[i] = 2;
+  }
+}
+
+// The lake fills solid before the streams extend: whites inside the fence swap with free black outside it
+function solidifyFence() {
+  if (!fence) return;
+  const pts = fence.pts;
+  let left = 0, interior = 0;
+  const fcx = fence.pts.reduce((s, q) => s + q[0], 0) / fence.pts.length, fcy = fence.pts.reduce((s, q) => s + q[1], 0) / fence.pts.length;
+  fence.fillR = (fence.fillR || 0) + 2.5;   // the lake fills from the center outward
+  for (let y = fence.y0; y <= fence.y1; y++) for (let x = fence.x0; x <= fence.x1; x++) {
+    if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    if (!inPoly(x + 0.5, y + 0.5, pts)) continue;
+    const i = y * cols + x;
+    interior++;
+    if (ident[i] === BLACK) { if (!lock[i]) lock[i] = 2; continue; }
+    if (Math.hypot(x - fcx, y - fcy) > fence.fillR) { left++; continue; }
+    let done = false;
+    for (let tries = 0; tries < 60 && !done; tries++) {
+      const xx = x + ((Math.random() * 17) | 0) - 8, yy = y + ((Math.random() * 17) | 0) - 8;
+      if (xx < 0 || yy < 0 || xx >= cols || yy >= rows) continue;
+      const j = yy * cols + xx;
+      if (ident[j] === BLACK && !lock[j] && !inPoly(xx + 0.5, yy + 0.5, pts)) {
+        ident[i] = BLACK; ident[j] = WHITE; lock[i] = 2; done = true;
+      }
+    }
+    if (!done) left++;
+  }
+  fenceFill = 1 - left / Math.max(1, interior);
+  if (fenceFill >= 0.85 && !lakeReady) {
+    lakeReady = true;
+    expandWater();
+    const c = lay.wat.ctx;
+    c.fillStyle = lay.wat.color;
+    c.beginPath();
+    c.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k < pts.length; k++) c.lineTo(pts[k][0], pts[k][1]);
+    c.closePath();
+    c.fill();
+  }
+}
+
+// Pools cut off from the main network keep collecting black and grow in kind
+function growPools() {
+  for (const pl of pools) {
+    if (pl.R >= 16) continue;
+    let ringFree = 0;
+    for (let k = 0; k < 32; k++) {
+      const a = k / 32 * Math.PI * 2;
+      const x = Math.round(pl.x + Math.cos(a) * (pl.R + 1.5)), y = Math.round(pl.y + Math.sin(a) * (pl.R + 1.5));
+      if (x >= 0 && y >= 0 && x < cols && y < rows) { const i = y * cols + x; if (ident[i] === BLACK && !lock[i]) ringFree++; }
+    }
+    if (ringFree < 0.4 * 32) continue;
+    pl.R += 0.5;
+    const RR = Math.ceil(pl.R);
+    for (let dy = -RR; dy <= RR; dy++) for (let dx = -RR; dx <= RR; dx++) {
+      if (dx * dx + dy * dy > pl.R * pl.R) continue;
+      const x = pl.x + dx, y = pl.y + dy;
+      if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+      const i = Math.round(y) * cols + Math.round(x);
+      if (ident[i] === BLACK && !lock[i]) lock[i] = 2;
+    }
+    const c = lay.wat.ctx;
+    c.fillStyle = lay.wat.color;
+    c.beginPath(); c.arc(pl.x, pl.y, pl.R, 0, Math.PI * 2); c.fill();
+  }
+}
+
+// How close a pixel is to a click center: 0 at a center, 1 well away (used to keep weather calm there)
+function centerStab(i) {
+  const x = i % cols, y = (i / cols) | 0;
+  let m = 1e9;
+  for (const c of [S, Wc, L]) if (c) m = Math.min(m, Math.hypot(x - c.x, y - c.y));
+  return m >= 1e9 ? 1 : Math.min(1, m / 40);
+}
+
+// A contact pixel on the edge of a contact zone: a tip or boundary, where green gathers
+function edgeAt(i) {
+  const x = i % cols, y = (i / cols) | 0;
+  if (x <= 0 || y <= 0 || x >= cols - 1 || y >= rows - 1) return true;
+  return !contact[i - 1] || !contact[i + 1] || !contact[i - cols] || !contact[i + cols];
+}
+
+// The water placement instantly claims the black inside the lake boundary and the contiguous black
+// connected to it. It never takes mycelium-claimed pixels.
+function floodClaim(p) {
+  const n = cols * rows;
+  const mark = new Uint8Array(n);
+  const q = new Int32Array(n);
+  let h = 0, tl = 0, taken = 0;
+  for (let dy = -12; dy <= 12; dy++) for (let dx = -12; dx <= 12; dx++) {
+    const x = Math.round(p.x) + dx, y = Math.round(p.y) + dy;
+    if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    const i = y * cols + x;
+    if (ident[i] === BLACK && !lock[i] && !mark[i]) { mark[i] = 1; q[tl++] = i; }
+  }
+  const CAP = 150000;
+  while (h < tl && taken < CAP) {
+    const i = q[h++];
+    lock[i] = 2; taken++;
+    const x = i % cols, y = (i / cols) | 0;
+    const nb = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
+    for (const [nx, ny] of nb) {
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      const j = ny * cols + nx;
+      if (mark[j] || lock[j] || ident[j] !== BLACK) continue;
+      mark[j] = 1; q[tl++] = j;
+    }
+  }
+}
+
+// At 85% fill the rivers and streams expand universally outward from the lake
+function expandWater() {
+  const cxp = fence.pts.reduce((s, q) => s + q[0], 0) / fence.pts.length;
+  const cyp = fence.pts.reduce((s, q) => s + q[1], 0) / fence.pts.length;
+  for (let k = 0; k < 6; k++) {
+    const a = k / 6 * Math.PI * 2 + Math.random() * 0.4;
+    rivers.push({ x: cxp + Math.cos(a) * 10, y: cyp + Math.sin(a) * 10, dir: a, age: 0, phase: Math.random() * 6.28, wide: true });
+  }
+}
+
+// ---- Mycelium: jagged forking strands with cluster bodies ----
+function addNode(x, y) {
+  if (nodes.length >= NODE_MAX) return null;
+  const n = { x, y, r: 1.8, mass: 0 };
+  nodes.push(n);
+  return n;
+}
+
+// Jagged midpoint path between pts so strands look like branching discharge, not straight lines
+function jaggedPath(pts) {
+  const out = [];
+  for (let k = 0; k < pts.length - 1; k++) {
+    const [x0, y0] = pts[k], [x1, y1] = pts[k + 1];
+    const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+    const nx = -(y1 - y0) / len, ny = (x1 - x0) / len;
+    const steps = Math.max(1, Math.round(len / 4));
+    out.push([x0, y0]);
+    for (let s = 1; s < steps; s++) {
+      const f = s / steps;
+      const j = (Math.random() - 0.5) * 3.2;
+      out.push([x0 + (x1 - x0) * f + nx * j, y0 + (y1 - y0) * f + ny * j]);
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+function addEdge(pts) {
+  const jag = jaggedPath(pts);
+  edges.push({ pts: jag });
+  const c = lay.myc.ctx;
+  c.strokeStyle = lay.myc.color;
+  c.lineWidth = 1.0;
+  c.beginPath();
+  c.moveTo(jag[0][0], jag[0][1]);
+  for (let k = 1; k < jag.length; k++) c.lineTo(jag[k][0], jag[k][1]);
+  c.stroke();
+  // Short forks off the strand
+  for (let f = 0; f < 3; f++) {
+    if (Math.random() < 0.6) continue;
+    const [fx, fy] = jag[(Math.random() * jag.length) | 0];
+    const a = Math.random() * 6.28, L2 = 4 + Math.random() * 8;
+    c.lineWidth = 0.6;
+    c.beginPath(); c.moveTo(fx, fy); c.lineTo(fx + Math.cos(a) * L2, fy + Math.sin(a) * L2); c.stroke();
+  }
+  for (let k = 0; k < jag.length - 1; k++)
+    splatCh(my, jag[k][0], jag[k][1], jag[k + 1][0], jag[k + 1][1], EDGE_R, true);
+}
+
+function maybeMesh(n) {
+  if (nodes.length < 12 || Math.random() > 0.04) return;
+  for (let tries = 0; tries < 30; tries++) {
+    const m = nodes[(Math.random() * nodes.length) | 0];
+    if (m !== n && Math.hypot(m.x - n.x, m.y - n.y) < 26) {
+      addEdge([[m.x, m.y], [n.x, n.y]]);
+      return;
+    }
+  }
+}
+
+// Feathers: short hairs off the tips and along the nutrient-rich edge
+function featherAt(x, y, a, len) {
+  const c = lay.myc.ctx;
+  c.strokeStyle = lay.myc.color; c.lineWidth = 0.5;
+  c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); c.stroke();
+}
+
+function growMycelium() {
+  const added = [];
+  const rate = SPEED[scale.myc];
+  for (const tp of tips) {
+    tp.age++;
+    tp.dir += Math.sin(tp.age * 0.03 + tp.phase) * 0.06 + (Math.random() - 0.5) * 0.4;
+    const sp = (1.8 + 0.8 * Math.random()) / (1 + tp.age / 800) * rate * (0.35 + 1.4 * Math.exp(-((Math.hypot(tp.x - S.x, tp.y - S.y) - 45 * ((simT - clickT[0]) / 1000)) ** 2) / 200));
+    if (freeBlackNear(tp.x, tp.y, 2) < 3) { tp.stall = (tp.stall || 0) + 1; if (tp.stall > 400) tp.dead = true; continue; }
+    tp.stall = 0;
+    captureNear(tp.x, tp.y, 2, 2);
+    tp.x += Math.cos(tp.dir) * sp;
+    tp.y += Math.sin(tp.dir) * sp;
+    if (tp.x < 0 || tp.y < 0 || tp.x >= cols || tp.y >= rows) {
+      const src = nodes[(Math.random() * nodes.length) | 0];
+      tp.x = src.x; tp.y = src.y; tp.node = src; tp.path = [];
+      tp.dir = Math.random() * 6.28;
+      continue;
+    }
+    tp.path.push([tp.x, tp.y]);
+    const dist = Math.hypot(tp.x - S.x, tp.y - S.y);
+    const need = 7 + Math.floor(dist / 25) * 2;
+    if (tp.path.length >= need) {
+      const n = addNode(tp.x, tp.y);
+      if (n) {
+        addEdge([[tp.node.x, tp.node.y], ...tp.path, [n.x, n.y]]);
+        tp.node = n;
+        maybeMesh(n);
+      }
+      tp.path = [];
+    }
+    if (Math.random() < 0.03) featherAt(tp.x, tp.y, tp.dir + (Math.random() < 0.5 ? 1 : -1) * 1.3, 6 + Math.random() * 10);
+    if (Math.random() < 0.02 && tips.length + added.length < 1000) {
+      added.push({
+        x: tp.x, y: tp.y,
+        dir: tp.dir + (Math.random() < 0.5 ? 1 : -1) * (0.5 + Math.random() * 0.9),
+        age: tp.age, phase: Math.random() * 6.28,
+        node: tp.node, path: []
+      });
+    }
+  }
+  tips = tips.filter(tp => !tp.dead).concat(added);
+}
+
+function updateNodes() {
+  for (const n of nodes) {
+    const R = Math.ceil(n.r);
+    let m = 0;
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      if (dx * dx + dy * dy > n.r * n.r) continue;
+      const x = Math.round(n.x) + dx, y = Math.round(n.y) + dy;
+      if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+      if (ident[y * cols + x] === BLACK) m++;
+    }
+    n.mass = m;
+    n.r = Math.min(16, 1.8 + 0.4 * Math.sqrt(m));
+  }
+}
+
+// ---- Water: broad meandering streams that grow out, widen at the base, and fork ----
+// ---- Water tree (latest water structure), in grid cells, revealed in time ----
+let waterTree = [], wtIdx = 0;
+const WT_SPEED = 140 / CELL;
+function bushT(list, x, y, ang, len, depth, spread, w, tt) {
+  if (depth <= 0 || len < 1) return;
+  const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len, t2 = tt + len / WT_SPEED;
+  list.push({ x0: x, y0: y, x1: x2, y1: y2, w, t: t2 });
+  const k = 0.7 + Math.random() * 0.3;
+  bushT(list, x2, y2, ang + (Math.random() - 0.5) * 0.3, len * k, depth - 1, spread, w * 0.82, t2);
+  bushT(list, x2, y2, ang + spread * (0.7 + Math.random() * 0.5), len * k * (0.7 + Math.random() * 0.2), depth - 1, spread, w * 0.7, t2);
+  if (Math.random() < 0.7) bushT(list, x2, y2, ang - spread * (0.7 + Math.random() * 0.5), len * k * (0.6 + Math.random() * 0.3), depth - 1, spread, w * 0.7, t2);
+}
+function mouthT(list, x, y, a, kind, tt) {
+  const n = 7;
+  if (kind === 'fan') {
+    for (let k = 0; k < n; k++) bushT(list, x, y, a + (k - n / 2) * (0.9 / n) + (Math.random() - 0.5) * 0.1, 13 * (0.6 + Math.random() * 0.5), 2, 0.5, 0.8, tt);
+  } else if (kind === 'dendritic') {
+    bushT(list, x, y, a + 0.4, 13, 4, 0.45, 0.9, tt);
+    bushT(list, x, y, a - 0.45, 11, 3, 0.5, 0.8, tt);
+  } else {
+    for (let k = 0; k < n; k++) {
+      const off = (k - n / 2) * 2, ox = -Math.sin(a) * off, oy = Math.cos(a) * off;
+      for (let q = 0; q < 6; q++) {
+        const x0 = x + ox + Math.cos(a) * q * 2, y0 = y + oy + Math.sin(a) * q * 2;
+        list.push({ x0, y0, x1: x0 + Math.cos(a) * 2, y1: y0 + Math.sin(a) * 2, w: 0.8, t: tt + q * 0.05 });
+      }
+    }
+  }
+}
+function buildWaterTree(x, y) {
+  const list = [], kinds = ['fan', 'dendritic', 'braided'];
+  for (let k = 0; k < 5; k++) {
+    const minor = k % 4 === 3, kind = kinds[k % 3];
+    const len = (minor ? 420 : 300) / CELL * (0.85 + Math.random() * 0.3);
+    let cx = x, cy = y, a = k / 5 * Math.PI * 2 + (Math.random() - 0.5) * 0.2, tt = 0;
+    const steps = Math.floor(len / 4), w0 = minor ? 2.2 : 1.4;
+    const branchAt = Math.floor(steps * (minor ? 0.25 : 0.6));
+    for (let s = 0; s < steps; s++) {
+      a += (Math.random() - 0.5) * 0.14;
+      const nx = cx + Math.cos(a) * 4, ny = cy + Math.sin(a) * 4;
+      tt += 4 / WT_SPEED;
+      list.push({ x0: cx, y0: cy, x1: nx, y1: ny, w: w0 * (1 - 0.4 * s / steps), t: tt });
+      if (s === branchAt) mouthT(list, nx, ny, a, kind, tt);
+      cx = nx; cy = ny;
+    }
+  }
+  for (let k = 0; k < 8; k++) {
+    const a = Math.random() * Math.PI * 2;
+    bushT(list, x + Math.cos(a) * 20, y + Math.sin(a) * 20, a, 5, 6, 0.55, 0.6, 0.5);
+  }
+  list.sort((p, q) => p.t - q.t);
+  return list;
+}
+// Reveal the tree over time: drawn in water color, and each segment carries black toward the lake
+function revealTree() {
+  if (!waterTree.length || clickT[1] === null) return;
+  const et = (simT - clickT[1]) / 1000 * SPEED[scale.water] / 2;
+  while (wtIdx < waterTree.length && waterTree[wtIdx].t <= et) {
+    const s = waterTree[wtIdx++];
+    const c = lay.wat.ctx;
+    c.strokeStyle = lay.wat.color; c.lineWidth = s.w; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(s.x0, s.y0); c.lineTo(s.x1, s.y1); c.stroke();
+    splatCh(rv, s.x0, s.y0, s.x1, s.y1, 2 + s.w * 1.5, true);
+  }
+}
+
+function growRivers() {
+  const rate = SPEED[scale.water];
+  const preFill = !!fence && !lakeReady;   // before the lake is 85% full, only the main pipe runs
+  for (const r of rivers) {
+    r.age++;
+    if (preFill && !r.main) continue;
+    // Slow sinuous meander rather than jagged turns
+    r.dir += Math.sin(r.age * 0.05 + r.phase) * 0.07 + (Math.random() - 0.5) * 0.05;
+    const dens = freeBlackNear(r.x, r.y, 3);
+    const nCap = Math.round((r.main && preFill ? 10 : 3) * inten.water);   // the water slider sets how hard the stream sucks
+    if (nCap > 0) captureNear(r.x, r.y, r.wide ? 4 : 2, nCap, 2);
+    // Search for more black: steer toward the densest free black ahead
+    let bestA = r.dir, bestD = -1;
+    for (let q = -3; q <= 3; q++) {
+      const a = r.dir + q * 0.35;
+      const dd = freeBlackNear(r.x + Math.cos(a) * 6, r.y + Math.sin(a) * 6, 2);
+      if (dd > bestD) { bestD = dd; bestA = a; }
+    }
+    r.dir += (bestA - r.dir) * 0.15;
+    const speedF = (r.main && preFill ? 1.6 : (lakeReady ? 2.4 : 1)) * (0.25 + Math.min(2.5, dens / 8));   // streams that find more black grow faster; they take off once the lake is full
+    if (dens < 1) { r.stall = (r.stall || 0) + 1; if (r.stall > 600) r.dead = true; } else r.stall = 0;
+    // (stall counted above)
+    // (capture handled above)
+    const px = r.x, py = r.y;
+    r.x += Math.cos(r.dir) * 1.6 * rate * speedF;
+    r.y += Math.sin(r.dir) * 1.6 * rate * speedF;
+    if (r.x < -RIVER_R || r.y < -RIVER_R || r.x > cols + RIVER_R || r.y > rows + RIVER_R) { r.dead = true; continue; }
+    // (painted river strokes removed: rivers add no black)
+    const wid = r.wide ? 4 + Math.min(8, r.age * 0.02) : 3;   // rivers widen with age; streams stay narrow
+    splatCh(rv, px, py, r.x, r.y, wid, true);
+    const fast = Math.floor(r.phase * 1000) % 4 !== 0;
+    if (false) {
+      lay.wat.ctx.fillStyle = lay.wat.color;
+      lay.wat.ctx.beginPath(); lay.wat.ctx.arc(r.x, r.y, 4, 0, Math.PI * 2); lay.wat.ctx.fill();
+      rivers.push({
+        x: r.x, y: r.y,
+        dir: r.dir + (Math.random() < 0.5 ? 1 : -1) * (0.5 + Math.random() * 0.6),
+        age: 0, phase: Math.random() * 6.28
+      });
+    }
+  }
+  rivers = rivers.filter(r => !r.dead);
+  if (false) {
+    for (let k = 0; k < 2; k++) {
+      const src = rivers[(Math.random() * rivers.length) | 0];
+      rivers.push({ x: src.x, y: src.y, dir: Math.random() * 6.28, age: 0, phase: Math.random() * 6.28 });
+    }
+  }
+}
+
+function growLake() {
+  const R = Math.min(16, (simT - clickT[1]) / 1000 * 3);
+  if (R - lastLakeR < 0.5) return;
+  // The lake grows only where it pulls in black: the next ring must be mostly free black
+  let ringFree = 0;
+  for (let k = 0; k < 48; k++) {
+    const a = k / 48 * Math.PI * 2;
+    const x = Math.round(Wc.x + Math.cos(a) * (R + 1)), y = Math.round(Wc.y + Math.sin(a) * (R + 1));
+    if (x >= 0 && y >= 0 && x < cols && y < rows) { const i = y * cols + x; if (ident[i] === BLACK && !lock[i]) ringFree++; }
+  }
+  if (ringFree < 0.4 * 48) return;
+  const RR = Math.ceil(R);
+  for (let dy = -RR; dy <= RR; dy++) for (let dx = -RR; dx <= RR; dx++) {
+    if (dx * dx + dy * dy > R * R) continue;
+    const x = Math.round(Wc.x) + dx, y = Math.round(Wc.y) + dy;
+    if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+    const i = y * cols + x;
+    if (ident[i] === BLACK) lock[i] = 2;
+  }
+  lastLakeR = R;
+  const c = lay.wat.ctx;
+  c.fillStyle = lay.wat.color;
+  c.beginPath();
+  for (let k = 0; k <= 48; k++) {
+    const a = k / 48 * Math.PI * 2;
+    const r = R * (0.75 + 0.25 * Math.sin(3 * a + 1.3) + 0.12 * Math.sin(7 * a + 0.4));
+    const px = Wc.x + Math.cos(a) * r, py = Wc.y + Math.sin(a) * r;
+    if (k === 0) c.moveTo(px, py); else c.lineTo(px, py);
+  }
+  c.closePath();
+  c.fill();
+}
+
+// ---- Distance field to the structures ----
+function buildDist() {
+  const n = cols * rows;
+  distF.fill(INF);
+  let head = 0, tail = 0;
+  const pm = lay.myc.ctx.getImageData(0, 0, cols, rows).data;
+  const pw = lay.wat.ctx.getImageData(0, 0, cols, rows).data;
+  for (let i = 0; i < n; i++) {
+    if (pm[i * 4 + 3] > 100 || pw[i * 4 + 3] > 100) { distF[i] = 0; dq[tail++] = i; }
+  }
+  for (const nd of nodes) {
+    const R = Math.ceil(nd.r);
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      if (dx * dx + dy * dy > nd.r * nd.r) continue;
+      const x = Math.round(nd.x) + dx, y = Math.round(nd.y) + dy;
+      if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+      const i = y * cols + x;
+      if (distF[i] !== 0) { distF[i] = 0; dq[tail++] = i; }
+    }
+  }
+  while (head < tail) {
+    const i = dq[head++];
+    const x = i % cols, y = (i / cols) | 0;
+    const nd1 = distF[i] + 1;
+    if (x > 0 && distF[i - 1] > nd1) { distF[i - 1] = nd1; dq[tail++] = i - 1; }
+    if (x < cols - 1 && distF[i + 1] > nd1) { distF[i + 1] = nd1; dq[tail++] = i + 1; }
+    if (y > 0 && distF[i - cols] > nd1) { distF[i - cols] = nd1; dq[tail++] = i - cols; }
+    if (y < rows - 1 && distF[i + cols] > nd1) { distF[i + cols] = nd1; dq[tail++] = i + cols; }
+  }
+}
+
+// Contact: where structures touch or overlap. Weather and bleed happen only here.
+function updateContact() {
+  const n = cols * rows;
+  for (let i = 0; i < n; i++) {
+    const m = my.W[i] > 0.3, r = rv.W[i] > 0.3, b = bw.W[i] > 0.3;
+    let ct = 0;
+    if (m && r) ct = 1; else if (b && m) ct = 2; else if (b && r) ct = 3;
+    contact[i] = ct ? 1 : 0;
+    ctype[i] = ct;
+    if (ct) wcol[i] = ct;
+    mixAmt[i] = ct ? Math.min(1, mixAmt[i] + 0.15) : mixAmt[i] * 0.93;
+  }
+}
+
+// ---- Forces ----
+function forceAt(x, y, i) {
+  let fx = 0, fy = 0;
+  const col = ident[i];
+  const black = col === BLACK;
+  if (WAVE > 0) {
+    fieldAt(x, y);
+    const sgn = black ? -1 : 0.5;
+    const gam = 2.2 * WAVE * inten.myc;
+    fx += sgn * 2 * PHI * GX * gam;
+    fy += sgn * 2 * PHI * GY * gam;
+  }
+  if (distF[i] < 1e8 && distF[i] > 0) {
+    const dl = x > 0 ? distF[i - 1] : distF[i];
+    const dr = x < cols - 1 ? distF[i + 1] : distF[i];
+    const du = y > 0 ? distF[i - cols] : distF[i];
+    const dd = y < rows - 1 ? distF[i + cols] : distF[i];
+    const gx = dl - dr, gy = du - dd;
+    const gl = Math.hypot(gx, gy);
+    if (gl > 0) {
+      const far = Math.min(1, distF[i] / 80) + 0.3;
+      const s = black ? 1 : -0.15;
+      const mag = (0.6 * URG * far + JOLT * bw.W[i]) * s;
+      fx += gx / gl * mag;
+      fy += gy / gl * mag;
+    }
+  }
+  if (GAIN > 0) {
+    fx += drift.x * 0.25 * GAIN * inten.water;
+    fy += drift.y * 0.25 * GAIN * inten.water;
+    if (Wc) {
+      const dx = Wc.x - x, dy = Wc.y - y, d = Math.hypot(dx, dy) + 0.5;
+      const g = 0.8 * GAIN * Math.exp(-d / 22) * (black ? 1 : -0.5) * inten.water;
+      fx += dx / d * g;
+      fy += dy / d * g;
+    }
+  }
+  // Water-claimed black moves only under the river flow and the pulse, not the other forces
+  if (lock[i] === 2) { fx = 0; fy = 0; }
+  // Center of mass of the main lake: the strongest pull of black, and white is pushed out
+  if (Wc && clickT[1] !== null) {
+    const ldx = Wc.x - x, ldy = Wc.y - y, ld = Math.hypot(ldx, ldy) + 0.5;
+    const lg = 1.6 * Math.exp(-ld / 14) * (black ? 1 : -1.2) * inten.water;
+    fx += ldx / ld * lg;
+    fy += ldy / ld * lg;
+  }
+  const mw = my.W[i];
+  if (mw > 0) {
+    const k = inten.myc;
+    if (black) { fx += (my.FX[i] * mw * 1.2 - my.AX[i] * mw * 0.4) * k; fy += (my.FY[i] * mw * 1.2 - my.AY[i] * mw * 0.4) * k; }
+    else { fx += my.AX[i] * mw * 0.9 * k; fy += my.AY[i] * mw * 0.9 * k; }
+  }
+  const rw = rv.W[i];
+  if (rw > 0) {
+    const k = inten.water;
+    if (black) { fx += (rv.FX[i] * rw * 1.2 - rv.AX[i] * rw * 0.4) * k; fy += (rv.FY[i] * rw * 1.2 - rv.AY[i] * rw * 0.4) * k; }
+    else { fx += rv.AX[i] * rw * 0.9 * k; fy += rv.AY[i] * rw * 0.9 * k; }
+  }
+  // Sound as inflation: after the first click a shell expands from the sound center, its strength
+  // falling off with time. Black particles are pulled toward the center in short pulses as the shell passes.
+  if (S && clickT[0] !== null) {
+    const age = (simT - clickT[0]) / 1000;
+    const ddx = S.x - x, ddy = S.y - y;
+    const d = Math.hypot(ddx, ddy) + 0.5;
+    const RW = (45 * age) % (0.6 * Math.hypot(cols, rows));
+    const shell = Math.exp(-((d - RW) ** 2) / 200);
+    const env = (0.35 + Math.exp(-age / 60)) * (1 + 30 / (d + 10));
+    const pulse = Math.max(0, Math.sin(2 * Math.PI * soundF * age)) * (0.6 + 0.4 * Math.sin(d * 0.7 + age * 2));
+    const s = black ? 1 : -0.4;
+    const mag = 1.2 * soundP * shell * env * pulse * s * inten.myc;
+    fx += ddx / d * mag;
+    fy += ddy / d * mag;
+  }
+  FXo = fx; FYo = fy;
+}
+
+function blackDensity(idx) {
+  const x = idx % cols, y = (idx / cols) | 0;
+  let c = 0;
+  for (let dy = -2; dy <= 2; dy++) {
+    const ny = y + dy;
+    if (ny < 0 || ny >= rows) continue;
+    for (let dx = -2; dx <= 2; dx++) {
+      const nx = x + dx;
+      if (nx < 0 || nx >= cols) continue;
+      if (ident[ny * cols + nx] === BLACK) c++;
+    }
+  }
+  return c;
+}
+
+function pool(count) {
+  const N = cols * rows;
+  for (let k = 0; k < count; k++) {
+    const i = (Math.random() * N) | 0;
+    if (ident[i] !== BLACK || lock[i]) continue;
+    const x = i % cols, y = (i / cols) | 0;
+    const dx = ((Math.random() * 5) | 0) - 2, dy = ((Math.random() * 5) | 0) - 2;
+    if (dx === 0 && dy === 0) continue;
+    const nx = x + dx, ny = y + dy;
+    if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+    const j = ny * cols + nx;
+    if (ident[j] === BLACK || lock[j]) continue;
+    const near = Math.max(rv.W[i], my.W[i]);
+    if (blackDensity(j) > blackDensity(i) && Math.random() < 0.3 * ACC * (1 + 3 * near)) {
+      ident[i] = ident[j]; ident[j] = BLACK;
+    }
+  }
+}
+
+// Weather at contact: colored particles swirl along the interference tangent and trade
+// places with neighbors they beat (or sometimes black or white ones). Counts are conserved.
+function weatherPass(count) {
+  const N = cols * rows;
+  for (let k = 0; k < count; k++) {
+    const i = (Math.random() * N) | 0;
+    const c = ident[i];
+    if (c === BLACK || c === WHITE || !contact[i] || lock[i]) continue;
+    const x = i % cols, y = (i / cols) | 0;
+    fieldAt(x, y);
+    const tl = Math.hypot(GX, GY) || 1;
+    const tx = -GY / tl, ty = GX / tl;
+    const len = 1 + Math.floor(Math.random() * weatherRange);
+    const sg = Math.random() < 0.5 ? 1 : -1;
+    const nx = x + Math.round(tx * len * sg), ny = y + Math.round(ty * len * sg);
+    if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+    const j = ny * cols + nx;
+    const d = ident[j];
+    if (lock[j]) continue;
+    if (beats(c, d) || (d < 2 && Math.random() < 0.2)) { ident[i] = d; ident[j] = c; }
+  }
+}
+
+// ---- Simulation ----
+function flowGain() { return clickT[1] === null ? 0 : Math.min(1, (simT - clickT[1]) / FLOW_RAMP); }
+function accelGain() { return clickT[2] === null ? 1 : 1 + 1.5 * Math.min(1, (simT - clickT[2]) / FLOW_RAMP); }
+function waveGain() { return clickT[0] === null ? 0 : Math.min(1, (simT - clickT[0]) / FLOW_RAMP); }
+function urgency() {
+  if (startSim === null) return 1;
+  if (clickT[1] === null) return 1 + 8 * prog * prog * prog;
+  return 1 + 3 * prog * prog;
+}
+
+function stepSim() {
+  if (startSim === null) {
+    for (let i = 0; i < ident.length; i++) ident[i] = Math.random() < 0.5 ? WHITE : BLACK;
+    return;
+  }
+  WAVE = waveGain();
+  GAIN = flowGain();
+  ACC = accelGain();
+  URG = urgency();
+  JOLT = clickT[2] !== null ? 3 * Math.exp(-(simT - clickT[2]) / 1500) : 0;
+  if (t % 20 === 0) buildDist();
+
+  if (tips.length) growMycelium();
+  if (rivers.length) growRivers();
+  revealTree();
+  if (L) {
+    lightClock += SPEED[scale.light];
+    advanceLightning();
+  }
+  // the lake now forms from the fence and the streams' claimed black, not a growing disc
+  if (t % 10 === 0) { updateNodes(); updateContact(); }
+  if (t % 4 === 0) updateLowField();
+
+  const N = cols * rows;
+  const attempts = Math.floor(9000 * Math.max(GAIN, WAVE, clickT[0] !== null ? 0.6 : 0)) + 1200;
+  for (let k = 0; k < attempts; k++) {
+    const i = (Math.random() * N) | 0;
+    const x = i % cols, y = (i / cols) | 0;
+    if (lock[i] === 1) continue;
+    forceAt(x, y, i);
+    const m = Math.hypot(FXo, FYo);
+    if (m < 1e-3 || Math.random() > Math.min(1, m)) continue;
+    const ax = FXo / m, ay = FYo / m;
+    const sx = ax > 0.38 ? 1 : ax < -0.38 ? -1 : 0;
+    const sy = ay > 0.38 ? 1 : ay < -0.38 ? -1 : 0;
+    if (sx === 0 && sy === 0) continue;
+    const st = Math.min(4, 1 + Math.floor(m));
+    const nx = x + sx * st, ny = y + sy * st;
+    if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+    const j = ny * cols + nx;
+    if (lock[j] === 1) continue;
+    movesCount++;
+    const tmp = ident[i]; ident[i] = ident[j]; ident[j] = tmp;
+  }
+
+  if (GAIN > 0 || clickT[0] !== null) pool(Math.floor(2000 * Math.max(GAIN, 0.4) * ACC));
+  weatherPass(3000);
+  if (clickT[0] !== null) condense(Math.floor(1500 + 6000 * prog));
+  if (Wc && t % 120 === 0) spawnPoolLake();
+  if (Wc && t % 20 === 0) growPools();
+  if (fence && !lakeReady && t % 15 === 0) solidifyFence();
+  if (t % 10 === 0) battle();
+  if (t % 10 === 0) counts = countStates();
+  // Settle early: once absorption has finished and little is moving, the field is final
+  if (t % 60 === 0) {
+    const growing = tips.some(tp => !tp.stall) || rivers.some(rv2 => !rv2.stall && !rv2.dead);
+    if (movesCount < 60 && !growing && clickT[2] !== null && simT - clickT[2] > 4000) quietFrames++;
+    else quietFrames = 0;
+    movesCount = 0;
+    if (quietFrames >= 2) done = true;
+  }
+}
+
+// ---- Rendering ----
+// Depth at overlap follows the matchup: light (white) in front of sound (red),
+// sound in front of water (yellow), water in front of light. The losing structure
+// takes the winner's color where they touch, so weather bleeds into its ends.
+function render() {
+  mycAllCtx.clearRect(0, 0, cols, rows);
+  mycAllCtx.drawImage(lay.myc.c, 0, 0);
+  if (nodes.length) {
+    mycAllCtx.fillStyle = lay.myc.color;
+    for (const n of nodes) {
+      mycAllCtx.beginPath();
+      mycAllCtx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+      mycAllCtx.fill();
+    }
+  }
+  const dM = mycAllCtx.getImageData(0, 0, cols, rows).data;
+  const dW = lay.wat.ctx.getImageData(0, 0, cols, rows).data;
+  const dL = lay.lit.ctx.getImageData(0, 0, cols, rows).data;
+  const disp = startSim === null ? 0 : Math.pow(1 - prog, 1.5);
+  let pr = 0, pb = 0, pg = 0;
+  const flashA = clickT[2] !== null ? Math.max(0, 1 - (simT - clickT[2]) / 350) : 0;
+
+  for (let i = 0, p = 0; i < cols * rows; i++, p += 4) {
+    const aM = dM[i * 4 + 3] > 100, aW = dW[i * 4 + 3] > 100, aL = dL[i * 4 + 3] > 100;
+    let r, g, b;
+    if (aM || aW || aL) {
+      // Winner by matchup decides which structure is in front
+      let win;
+      if (aM && aW) win = 'myc';
+      else if (aL && aM) win = 'lit';
+      else if (aW && aL) win = 'wat';
+      else win = aM ? 'myc' : aW ? 'wat' : 'lit';
+      const multi = (aM ? 1 : 0) + (aW ? 1 : 0) + (aL ? 1 : 0) > 1;
+      let rgb;
+      if (multi && contact[i] && colorOn) {
+        rgb = NATIVE_RGB[win];                      // weather bleed from the winner into the loser's ends
+      } else if (structNative) {
+        if (win === 'lit') { const gr = Math.round(255 * Math.min(1, Math.max(0, (bw.W[i] - 0.25) / 0.6))); rgb = [gr, gr, gr]; } else rgb = NATIVE_RGB[win];
+      } else {
+        rgb = win === 'lit' ? [255, 255, 255] : [0, 0, 0];
+      }
+      r = rgb[0]; g = rgb[1]; b = rgb[2];
+    } else {
+      let v = ident[i];
+      const phi = phiAt(i);
+      // no per-frame shimmer: identities show steadily once the field has formed
+      const inC = colorOn && contact[i];
+      if (v === RED) {
+        if (inC) { r = 235; g = 60; b = 60; } else { r = g = b = 255; }
+      } else if (v === YELLOW) {
+        if (inC) { r = 58; g = 140; b = 255; } else { r = g = b = 0; }
+      } else {
+        const base = v === WHITE ? 240 : 12;
+        r = g = b = base;
+        if (inC && distF[i] <= 10 && distF[i] > 0) {
+          const w = (1 - distF[i] / 10) * 0.7;
+          const h = distF[i] * 0.9 + phi * 1.7;
+          r = base * (1 - w) + (128 + 127 * Math.cos(h)) * w;
+          g = base * (1 - w) + (128 + 127 * Math.cos(h - 2.094)) * w;
+          b = base * (1 - w) + (128 + 127 * Math.cos(h + 2.094)) * w;
+        }
+      }
+    }
+    // Water-claimed black (lake and streams) shows in the water color when structure color is on
+    if (structNative && !(aM || aW || aL) && lock[i]) {
+      const tc = lock[i] === 1 ? [255, 60, 60] : [58, 140, 255];
+      r = tc[0]; g = tc[1]; b = tc[2];
+    }
+    if (flashA > 0) { r += (255 - r) * flashA; g += (255 - g) * flashA; b += (255 - b) * flashA; }
+    if (colorOn && mixAmt[i] > 0.02 && wcol[i]) {
+      // Weather mixes into the structures at contact, in the color of the matchup winner
+      const tgt = wcol[i] === 1 ? [255, 60, 60] : wcol[i] === 2 ? [255, 255, 255] : [58, 140, 255];
+      const a = mixAmt[i] * 0.8;
+      r = r * (1 - a) + tgt[0] * a; g = g * (1 - a) + tgt[1] * a; b = b * (1 - a) + tgt[2] * a;
+      // Green gathers at tips and intersections, less as it bleeds into the structures
+      const ag = mixAmt[i] * (edgeAt(i) ? 0.7 : 0.25);
+      r = r * (1 - ag) + 60 * ag; g = g * (1 - ag) + 220 * ag; b = b * (1 - ag) + 90 * ag;
+      // Rainbow foam: bubbles of thin-film color form between the structures and climb them
+      const dF = distF[i];
+      if (dF < 14) {
+        const px2 = i % cols, py2 = (i / cols) | 0;
+        const ph = phiAt(i);
+        const band = Math.sin(dF * 0.9 - simT * 0.004 + ph * 2.0);
+        const bub = Math.sin(px2 * 0.37 + simT * 0.0015) * Math.cos(py2 * 0.29 - simT * 0.0011);
+        const fw = Math.max(0, band * 0.6 + bub * 0.6 - 0.25) * mixAmt[i] * (1 - dF / 14);
+        if (fw > 0.02) {
+          const h = dF * 0.7 + ph * 1.7 + simT * 0.0008;
+          const hr = 128 + 127 * Math.cos(h), hg = 128 + 127 * Math.cos(h - 2.094), hb = 128 + 127 * Math.cos(h + 2.094);
+          r = r * (1 - fw) + hr * fw; g = g * (1 - fw) + hg * fw; b = b * (1 - fw) + hb * fw;
+        }
+      }
+    }
+    if (S && clickT[0] !== null) {
+      // Pond-ripple shell from the sound center, fading as the inflation cools
+      const age = (simT - clickT[0]) / 1000;
+      const px_ = i % cols, py_ = (i / cols) | 0;
+      const dd = Math.hypot(px_ - S.x, py_ - S.y);
+      const RWr = (45 * age) % (0.6 * Math.hypot(cols, rows));
+      const sh = Math.exp(-((dd - RWr) ** 2) / 50) * (0.15 + Math.exp(-age / 30)) * 0.3;
+      if (sh > 0.01) { r += (255 - r) * sh; g += (255 - g) * sh; b += (255 - b) * sh; }
+    }
+    if (colorOn && startSim !== null) {
+      // Weather overlay: tie-dye clouds of color, bright streaks along pressure ridges, and ripples, like a wind map
+      const wv = phiAt(i);
+      const stab = centerStab(i);
+      const swirl = ctype[i] ? 0.6 * Math.sin(i * 0.11 + simT * 0.03) : 0;
+      const hue = wv * 1.6 + swirl + simT * 0.0005 * (0.3 + 0.7 * stab) + (distF[i] < 1e8 ? distF[i] * 0.03 : 0);
+      const wr = 128 + 127 * Math.cos(hue), wg = 128 + 127 * Math.cos(hue - 2.094), wb = 128 + 127 * Math.cos(hue + 2.094);
+      const streak = Math.pow(Math.max(0, 1 - Math.abs(Math.sin(wv * 4 + simT * 0.0015)) * 6), 2);
+      const ripple = 0.5 + 0.5 * Math.sin(wv * 9 - simT * 0.003);
+      // Fizz at structural battles: turbulence concentrated where the structures contact each other
+      const fizz = (mixAmt[i] + (edgeAt(i) ? 0.4 : 0)) * Math.max(0, Math.sin(i * 0.37 + simT * 0.02) * Math.cos((i % cols) * 0.91 - simT * 0.013));
+      // Pressure is stronger over black and softer over white; swirl and turbulence grow where native structures intersect
+      const pressK = ident[i] === BLACK ? 1.5 : 0.6;
+      const wa = Math.min(0.75, (0.16 + 0.12 * ripple * stab + 0.45 * streak * stab + 0.6 * fizz) * pressK + swirl * 0.3);
+      r = r * (1 - wa) + wr * wa; g = g * (1 - wa) + wg * wa; b = b * (1 - wa) + wb * wa;
+    }
+    if (inverted && Math.abs(r - g) < 14 && Math.abs(g - b) < 14) { r = 255 - r; g = 255 - g; b = 255 - b; }
+    if (aM || ident[i] === RED) pr++;
+    if (aW || lock[i] === 2) pb++;
+    if (contact[i]) pg++;
+    out[p] = r; out[p + 1] = g; out[p + 2] = b; out[p + 3] = 255;
+  }
+  prim = [pr, pb, pg];
+  ctx.putImageData(img, 0, 0);
+}
+
+function updateHint() {
+  // The cursor shows what the next click adds: red strands, yellow streams, or white lightning
+  const kinds = ['myc', 'wat', 'lit'];
+  cursorEl.className = centers.length < 3 ? kinds[centers.length] : 'done';
+  let text = NAMES[Math.min(centers.length, 3)];
+  const tally = `black ${counts[0]} / white ${counts[1]} / red ${counts[2]} / yellow ${counts[3]}`;
+  if (done) text = `Final forms. ${tally} (fixed at first click). Click or press R to restart.`;
+  else if (startSim !== null) {
+    const left = Math.max(0, Math.ceil((FINAL_MS - (simT - startSim)) / 1000));
+    text += `  (${left}s to final forms, ${tally})`;
+  }
+  if (paused) text += '  [paused]';
+  hint.textContent = '';
+  document.getElementById('timerTxt').textContent = done ? 'Final forms' : (startSim === null ? '60 s' : Math.max(0, Math.ceil((FINAL_MS - (simT - startSim)) / 1000)) + ' s');
+  document.getElementById('prim').textContent = 'primaries  red ' + prim[0].toLocaleString() + '   blue ' + prim[1].toLocaleString() + '   green ' + prim[2].toLocaleString();
+  const tot = (counts[0] + counts[1] + counts[2] + counts[3]) || 1;
+  document.getElementById('ratio').textContent = 'black ' + counts[0].toLocaleString() + '  :  white ' + counts[1].toLocaleString() + '   (' + (100 * counts[0] / tot).toFixed(1) + '% black, locked until next click)';
+}
+
+let last = performance.now();
+function frame() {
+  const now = performance.now();
+  const dt = Math.min(100, now - last);
+  last = now;
+
+  if (!paused && !done) {
+    simT += dt;
+    t++;
+    if (startSim !== null) {
+      prog = Math.min(1, (simT - startSim) / FINAL_MS);
+      if (prog >= 1) { done = true; dirty = true; }
+    }
+    if (!done) { stepSim(); dirty = true; }
+  }
+
+  // Refinement: start coarse at the first click and sharpen over time
+  canvas.style.filter = startSim === null ? '' : 'blur(' + (2.2 - 1.9 * prog).toFixed(2) + 'px) contrast(' + (1.25 - 0.2 * prog).toFixed(2) + ')';
+  updateHint();
+  if (dirty) { render(); dirty = false; }
+  requestAnimationFrame(frame);
+}
+
+resize();
+frame();
+</script>
+</body>
+</html>

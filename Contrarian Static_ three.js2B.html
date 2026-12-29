@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrarian Static: three.js</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: monospace; }
+  canvas#gl { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  .box { position: fixed; background: rgba(12,12,12,0.85); border: 1px solid #555; border-radius: 6px;
+    padding: 8px 10px; color: #ddd; font-size: 12px; }
+  #timer { top: 12px; left: 12px; color: #fff; font-size: 26px; }
+  #info { top: 12px; right: 12px; line-height: 1.6; }
+  .btn { position: fixed; bottom: 12px; color: #ddd; background: rgba(20,20,20,0.85);
+    border: 1px solid #666; border-radius: 6px; padding: 6px 10px; font: 13px monospace; cursor: pointer; }
+  #pause { right: 130px; }
+  #reset { right: 12px; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="timer" class="box">60 s</div>
+<div id="info" class="box">
+  1 · Sound: organic red mycelium, pulse rings<br>
+  2 · Water: blue lake and river deltas<br>
+  3 · Light: neuron lightning, pulsing<br>
+  <span id="stat">clicks: 0 / 3</span>
+</div>
+<button id="pause" class="btn">Pause</button>
+<button id="reset" class="btn">Reset (R)</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const DUR = 60;
+const clock = new THREE.Clock();
+let clicks = 0, elapsed = 0, prevEl = 0, paused = false, frameNo = 0;
+let snd = null, wat = null, lit = null;          // click centers
+let inter = 0;
+
+// ---- Structure canvases (grown on the CPU, composited on the GPU) ----
+const sc = document.createElement('canvas'), sg = sc.getContext('2d');   // growth
+const pc = document.createElement('canvas'), pg = pc.getContext('2d');   // pulses
+sc.width = pc.width = innerWidth; sc.height = pc.height = innerHeight;
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gl'), antialias: false });
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const texS = new THREE.CanvasTexture(sc), texP = new THREE.CanvasTexture(pc);
+
+const uniforms = {
+  uTime: { value: 0 }, uStatic: { value: 0 }, uN: { value: 0 }, uInter: { value: 0 },
+  uRes: { value: new THREE.Vector2(innerWidth, innerHeight) },
+  uStruct: { value: texS }, uPulse: { value: texP }
+};
+
+const material = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: 'void main(){ gl_Position = vec4(position, 1.0); }',
+  fragmentShader: `
+    precision highp float;
+    uniform float uTime; uniform float uStatic; uniform int uN; uniform float uInter;
+    uniform vec2 uRes; uniform sampler2D uStruct; uniform sampler2D uPulse;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vnoise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * vnoise(p); p = p * 2.03 + 7.1; a *= 0.5; } return v; }
+    vec3 hue(float h){ return 0.5 + 0.5 * cos(6.2831 * (h + vec3(0.0, 0.33, 0.67))); }
+    void main(){
+      vec2 p = gl_FragCoord.xy;
+      vec2 uv = p / uRes;
+      // Before the first click: pure black and white static
+      if (uN == 0) {
+        float s = step(0.5, hash(p + vec2(uStatic * 7.31, uStatic * 3.17)));
+        gl_FragColor = vec4(mix(vec3(0.03), vec3(0.95), s), 1.0);
+        return;
+      }
+      float t = uTime;
+      // Background: sparse white particle clumps over black
+      vec3 col = vec3(0.03);
+      float bg = step(0.62, fbm(p * 0.02 + vec2(0.0, t * 0.005)));
+      col = mix(col, vec3(0.92), bg * 0.9);
+      // Structures
+      vec4 s = texture2D(uStruct, uv);
+      col = mix(col, s.rgb, s.a);
+      vec4 pl = texture2D(uPulse, uv);
+      col = mix(col, pl.rgb, pl.a);
+      // Weather: only after the first click; stronger over black, calmer over white; turbulent at intersections
+      float wv = fbm(p * 0.006 + vec2(t * 0.04, -t * 0.025)) * 6.0;
+      float streak = pow(max(0.0, 1.0 - abs(sin(wv * 3.0 + t * 0.3)) * 6.0), 2.0);
+      vec3 wcol = hue(wv * 0.2 + t * 0.02 + uInter * 0.3);
+      float dark = step(0.5, length(col));
+      float strength = (0.10 + 0.2 * streak + 0.3 * uInter) * mix(1.2, 0.5, dark);
+      col = mix(col, wcol, clamp(strength, 0.0, 0.5));
+      gl_FragColor = vec4(col, 1.0);
+    }`
+});
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
+
+function resize() {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  renderer.setSize(innerWidth, innerHeight, false);
+  uniforms.uRes.value.set(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+// ---- Noise for the nutrient field the mycelium tips sense ----
+function h2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); }
+function n2(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = h2(xi, yi), b = h2(xi + 1, yi), c = h2(xi, yi + 1), d = h2(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function nut(x, y) { return n2(x * 0.008, y * 0.008) * 0.6 + n2(x * 0.03 + 9, y * 0.03) * 0.4; }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+
+// ---- Sound: organic mycelium ----
+let tips = [], myNodes = [];
+function spawnMyc(x, y) {
+  for (let k = 0; k < 14; k++) {
+    tips.push({ x, y, dir: Math.random() * 6.28, age: 0, wf: rnd(0.02, 0.09), wa: rnd(0.1, 0.9),
+                ph: Math.random() * 6.28, life: rnd(500, 1100), w: rnd(1.2, 2.8), dead: false });
+  }
+  myNodes.push({ x, y, t: 0 });
+}
+function stepMyc(dt) {
+  const k = Math.max(0, dt) * 60;
+  if (k <= 0) return;
+  for (const tp of tips) {
+    tp.age += k;
+    // Feel ahead: steer toward the richest nutrient in a fan of directions
+    let best = tp.dir, bv = -1;
+    for (let q = -2; q <= 2; q++) {
+      const a = tp.dir + q * 0.35;
+      const v = nut(tp.x + Math.cos(a) * 16, tp.y + Math.sin(a) * 16);
+      if (v > bv) { bv = v; best = a; }
+    }
+    const diff = Math.atan2(Math.sin(best - tp.dir), Math.cos(best - tp.dir));
+    tp.dir += diff * 0.12 * k + Math.sin(tp.age * tp.wf + tp.ph) * tp.wa * 0.04 * k + (Math.random() - 0.5) * 0.12 * k;
+    const step = (1.6 + Math.random() * 1.6) * k;
+    const nx = tp.x + Math.cos(tp.dir) * step, ny = tp.y + Math.sin(tp.dir) * step;
+    sg.strokeStyle = 'rgba(255,70,70,0.85)';
+    sg.lineWidth = Math.max(0.5, tp.w * (1 - tp.age / tp.life));
+    sg.beginPath(); sg.moveTo(tp.x, tp.y); sg.lineTo(nx, ny); sg.stroke();
+    tp.x = nx; tp.y = ny;
+    if (tp.age > tp.life || nx < 0 || ny < 0 || nx > innerWidth || ny > innerHeight) tp.dead = true;
+    // Branch where the nutrient is rich
+    if (bv > 0.55 && Math.random() < 0.02 * k && tips.length < 900) {
+      tips.push({ x: tp.x, y: tp.y, dir: tp.dir + (Math.random() < 0.5 ? 1 : -1) * rnd(0.4, 1.1),
+                  age: 0, wf: rnd(0.02, 0.09), wa: rnd(0.1, 0.9), ph: Math.random() * 6.28,
+                  life: tp.life * 0.8, w: tp.w * 0.8, dead: false });
+      if (myNodes.length < 400) myNodes.push({ x: tp.x, y: tp.y, t: elapsed });
+    }
+  }
+  tips = tips.filter(t => !t.dead);
+}
+
+// ---- Water: three main rivers and two minors, each with its own delta, plus fraying streams ----
+let waterSegs = [], wsi = 0, lakeR = 0;
+const SPEED = 140;
+function bush(list, x, y, ang, len, depth, spread, w, t) {
+  if (depth <= 0 || len < 3) return;
+  const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len, t2 = t + len / SPEED;
+  list.push({ x0: x, y0: y, x1: x2, y1: y2, w, t: t2 });
+  const k = rnd(0.7, 1.0);
+  bush(list, x2, y2, ang + rnd(-0.15, 0.15), len * k, depth - 1, spread, w * 0.82, t2);
+  bush(list, x2, y2, ang + spread * rnd(0.7, 1.2), len * k * rnd(0.7, 0.9), depth - 1, spread, w * 0.7, t2);
+  if (Math.random() < 0.7) bush(list, x2, y2, ang - spread * rnd(0.7, 1.2), len * k * rnd(0.6, 0.9), depth - 1, spread, w * 0.7, t2);
+}
+function mouth(list, x, y, a, kind, w, t) {
+  if (kind === 'fan') {
+    for (let k = 0; k < 11; k++) bush(list, x, y, a + (k - 5) * 0.2 + rnd(-0.08, 0.08), rnd(40, 90), 2, 0.5, w * 0.5, t);
+  } else if (kind === 'dendritic') {
+    bush(list, x, y, a + rnd(-0.3, 0.3), 60, 4, 0.45, w * 0.6, t);
+    bush(list, x, y, a - rnd(0.3, 0.6), 50, 3, 0.5, w * 0.5, t);
+  } else {
+    // braided: parallel channels that run side by side
+    for (let k = -2; k <= 2; k++) {
+      const ox = -Math.sin(a) * k * 7, oy = Math.cos(a) * k * 7;
+      for (let s = 0; s < 10; s++) {
+        const x0 = x + ox + Math.cos(a) * s * 9, y0 = y + oy + Math.sin(a) * s * 9;
+        list.push({ x0, y0, x1: x0 + Math.cos(a) * 9, y1: y0 + Math.sin(a) * 9, w: 1.2, t: t + s * 0.06 });
+      }
+    }
+  }
+}
+function buildRiver(list, x, y, ang, len, kind, minor, t0) {
+  let cx = x, cy = y, a = ang, t = t0;
+  const steps = Math.floor(len / 12);
+  const w0 = minor ? 4.2 : 2.2;
+  const branchAt = minor ? Math.floor(steps * 0.25) : Math.floor(steps * 0.6);
+  for (let s = 0; s < steps; s++) {
+    a += rnd(-0.07, 0.07);
+    const nx = cx + Math.cos(a) * 12, ny = cy + Math.sin(a) * 12;
+    t += 12 / SPEED;
+    list.push({ x0: cx, y0: cy, x1: nx, y1: ny, w: w0 * (1 - 0.4 * s / steps), t });
+    if (s === branchAt) mouth(list, nx, ny, a, kind, w0, t);
+    cx = nx; cy = ny;
+  }
+}
+function buildWater(x, y) {
+  const list = [];
+  const rivers = [
+    { a: -1.9, len: 300, kind: 'fan', minor: false },
+    { a: -0.4, len: 320, kind: 'dendritic', minor: false },
+    { a: 1.0, len: 300, kind: 'braided', minor: false },
+    { a: 2.3, len: 420, kind: 'dendritic', minor: true },
+    { a: 3.6, len: 440, kind: 'fan', minor: true }
+  ];
+  for (const r of rivers) buildRiver(list, x, y, r.a + rnd(-0.1, 0.1), r.len, r.kind, r.minor, 0);
+  // Streams fray out from the lake edge with fine branching
+  for (let k = 0; k < 8; k++) {
+    const a = rnd(0, Math.PI * 2);
+    bush(list, x + Math.cos(a) * 60, y + Math.sin(a) * 60, a, 14, 6, 0.55, 1.0, 0.5);
+  }
+  list.sort((p, q) => p.t - q.t);
+  return list;
+}
+
+// ---- Light: neuron-like lightning with fork nodes ----
+let boltSegs = [], bsi = 0, boltNodes = [];
+function bolt(list, nodes, x, y, a, len, depth, w, t, parentIdx) {
+  let cx = x, cy = y, tt = t;
+  const steps = Math.floor(len / 8);
+  for (let s = 0; s < steps; s++) {
+    a += rnd(-0.6, 0.6) * (Math.random() < 0.3 ? 1.6 : 0.25);
+    const nx = cx + Math.cos(a) * 8, ny = cy + Math.sin(a) * 8;
+    tt += 8 / 900;
+    list.push({ x0: cx, y0: cy, x1: nx, y1: ny, w: Math.max(0.6, w * (1 - s / steps)), t: tt });
+    if (depth < 4 && s > 3 && Math.random() < 0.05 && nodes.length < 500) {
+      nodes.push({ x: nx, y: ny, t: tt, p: parentIdx });
+      const idx = nodes.length - 1;
+      bolt(list, nodes, nx, ny, a + (Math.random() < 0.5 ? 1 : -1) * rnd(0.5, 1.1), len * (1 - s / steps) * 0.5, depth + 1, w * 0.6, tt, idx);
+    }
+    cx = nx; cy = ny;
+  }
+}
+function buildLight(x, y) {
+  const list = [], nodes = [{ x, y, t: 0, p: -1 }];
+  for (let k = 0; k < 6; k++) bolt(list, nodes, x, y, k * Math.PI / 3 + rnd(-0.2, 0.2), 380, 0, 3.4, 0, 0);
+  list.sort((p, q) => p.t - q.t);
+  return { list, nodes };
+}
+
+// ---- Click handling and reset ----
+function reset() {
+  clicks = 0; elapsed = 0; prevEl = 0; paused = false; inter = 0;
+  snd = wat = lit = null; tips = []; myNodes = [];
+  waterSegs = []; wsi = 0; lakeR = 0; boltSegs = []; bsi = 0; boltNodes = [];
+  sg.clearRect(0, 0, sc.width, sc.height);
+  pg.clearRect(0, 0, pc.width, pc.height);
+  uniforms.uN.value = 0; uniforms.uInter.value = 0;
+  document.getElementById('pause').textContent = 'Pause';
+}
+
+document.getElementById('gl').addEventListener('mousedown', e => {
+  if (clicks >= 3) reset();
+  if (clicks === 0) { snd = { x: e.clientX, y: e.clientY, t0: 0 }; spawnMyc(e.clientX, e.clientY); }
+  else if (clicks === 1) { wat = { x: e.clientX, y: e.clientY, t0: elapsed }; waterSegs = buildWater(e.clientX, e.clientY); }
+  else { lit = { x: e.clientX, y: e.clientY, t0: elapsed };
+         const L = buildLight(e.clientX, e.clientY); boltSegs = L.list; boltNodes = L.nodes;
+         sg.fillStyle = 'rgba(255,255,255,0.9)'; sg.beginPath(); sg.arc(e.clientX, e.clientY, 9, 0, 7); sg.fill(); }
+  clicks++;
+  uniforms.uN.value = clicks;
+  uniforms.uInter.value = clicks >= 2 ? 0.4 : 0;
+});
+
+document.getElementById('pause').addEventListener('click', () => {
+  if (clicks === 0) return;
+  paused = !paused;
+  document.getElementById('pause').textContent = paused ? 'Resume' : 'Pause';
+});
+document.getElementById('reset').addEventListener('click', reset);
+addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') reset(); });
+
+// ---- Frame: grow the structures for this time slice, draw pulses, then render ----
+function drawLake() {
+  if (!wat) return;
+  const r = Math.min(70, (elapsed - wat.t0) * 18);
+  if (r <= lakeR) return;
+  lakeR = r;
+  sg.fillStyle = 'rgba(58,140,255,1)';
+  sg.beginPath();
+  for (let k = 0; k <= 48; k++) {
+    const a = k / 48 * Math.PI * 2;
+    const rr = r * (0.8 + 0.12 * Math.sin(3 * a + 1.3) + 0.08 * Math.sin(7 * a + 0.4));
+    const px = wat.x + Math.cos(a) * rr, py = wat.y + Math.sin(a) * rr;
+    if (k === 0) sg.moveTo(px, py); else sg.lineTo(px, py);
+  }
+  sg.closePath(); sg.fill();
+}
+
+function growAll(dt) {
+  stepMyc(dt);
+  while (wsi < waterSegs.length && waterSegs[wsi].t <= elapsed) {
+    const s = waterSegs[wsi++];
+    sg.strokeStyle = 'rgba(58,140,255,0.95)';
+    sg.lineWidth = s.w; sg.lineCap = 'round';
+    sg.beginPath(); sg.moveTo(s.x0, s.y0); sg.lineTo(s.x1, s.y1); sg.stroke();
+  }
+  drawLake();
+  while (bsi < boltSegs.length && boltSegs[bsi].t <= elapsed) {
+    const s = boltSegs[bsi++];
+    sg.strokeStyle = 'rgba(255,255,255,0.95)';
+    sg.lineWidth = s.w; sg.lineCap = 'round';
+    sg.beginPath(); sg.moveTo(s.x0, s.y0); sg.lineTo(s.x1, s.y1); sg.stroke();
+  }
+}
+
+function drawPulses() {
+  pg.clearRect(0, 0, pc.width, pc.height);
+  if (snd) {
+    const amp = soundP;
+    for (let k = 0; k < 4; k++) {
+      const r = (elapsed * 150 * soundF + k * 150) % 700;
+      pg.strokeStyle = `rgba(255,70,70,${(1 - r / 700) * 0.35 * amp})`;
+      pg.lineWidth = 1.2;
+      pg.beginPath(); pg.arc(snd.x, snd.y, r, 0, 7); pg.stroke();
+    }
+  }
+  if (lit && boltNodes.length) {
+    // Neuron pulses: each fork node brightens with the interference of the sound and light waves
+    for (let i = 0; i < boltNodes.length; i++) {
+      const nd = boltNodes[i];
+      if (nd.t > elapsed) continue;
+      const ds = snd ? Math.hypot(nd.x - snd.x, nd.y - snd.y) : 0;
+      const dl = Math.hypot(nd.x - lit.x, nd.y - lit.y);
+      const I = 0.5 + 0.5 * Math.sin(elapsed * 3 - ds * 0.02) * Math.sin(elapsed * 2 - dl * 0.02);
+      if (nd.p >= 0) {
+        const par = boltNodes[nd.p];
+        pg.strokeStyle = `rgba(255,240,180,${0.2 * I})`;
+        pg.lineWidth = 0.8;
+        pg.beginPath(); pg.moveTo(nd.x, nd.y); pg.lineTo(par.x, par.y); pg.stroke();
+      }
+      pg.fillStyle = `rgba(255,240,180,${0.25 + 0.5 * I})`;
+      pg.beginPath(); pg.arc(nd.x, nd.y, 1.5 + 2.5 * I, 0, 7); pg.fill();
+    }
+  }
+}
+
+// Sound pulse controls (set from the panel later if added)
+let soundP = 1, soundF = 1;
+
+function frame() {
+  const dt = Math.min(0.1, clock.getDelta());
+  if (clicks > 0 && !paused) elapsed = Math.min(DUR, elapsed + dt);
+  const step = elapsed - prevEl;
+  if (step > 0) {
+    growAll(step);
+    prevEl = elapsed;
+  }
+  frameNo++;
+  uniforms.uStatic.value = frameNo;
+  uniforms.uTime.value = elapsed;
+  drawPulses();
+  texS.needsUpdate = true;
+  texP.needsUpdate = true;
+  const left = clicks === 0 ? DUR : Math.ceil(DUR - elapsed);
+  document.getElementById('timer').textContent = clicks > 0 && left <= 0 ? 'Final forms' : left + ' s';
+  document.getElementById('stat').textContent = 'clicks: ' + clicks + ' / 3' + (paused ? '  [paused]' : '');
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>

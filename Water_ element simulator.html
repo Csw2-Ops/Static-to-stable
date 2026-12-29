@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Water: element simulator</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: monospace; background: #fff; }
+  canvas { display: block; }
+  #panel { position: fixed; top: 12px; right: 12px; width: 280px; max-height: calc(100vh - 24px); overflow-y: auto;
+    display: flex; flex-direction: column; gap: 8px; z-index: 10; font-size: 12px; color: #ddd; }
+  .box { background: rgba(12,12,12,0.85); border: 1px solid #555; border-radius: 6px; padding: 8px 10px; }
+  .title { color: #fff; margin-bottom: 6px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 0; }
+  .val { display: inline-block; width: 78px; text-align: right; white-space: nowrap; }
+  input[type=range] { width: 130px; flex: none; margin: 0; }
+  .big { font-size: 26px; color: #fff; }
+  .btn { color: #ddd; background: rgba(20,20,20,0.85); border: 1px solid #666; border-radius: 6px; padding: 6px 10px; font: 12px monospace; cursor: pointer; margin: 2px; }
+  .btn:hover { background: rgba(60,60,60,0.9); }
+  #hint { position: fixed; bottom: 12px; left: 12px; color: #444; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="panel"></div>
+<div id="hint">Water simulator: click to place the lake. Click again to start flow to the lake.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ---------- shared scaffolding (half-resolution layers for lighter load) ----------
+const DUR = 60, SPEED = { 30: 0.7, 60: 2, 3600: 20 }, SC = 0.5;
+let W = innerWidth, H = innerHeight;
+function mkL() { const c = document.createElement('canvas'); c.width = Math.ceil(W * SC); c.height = Math.ceil(H * SC); const g = c.getContext('2d'); g.setTransform(SC, 0, 0, SC, 0, 0); g.lineCap = 'round'; g.lineJoin = 'round'; return { c, g }; }
+const LB = mkL(), LW = mkL(), LC = mkL(), PU = mkL();
+const view = document.createElement('canvas'); view.width = Math.ceil(W * SC); view.height = Math.ceil(H * SC);
+const vg = view.getContext('2d');
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(1); renderer.setSize(W, H);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const tex = new THREE.CanvasTexture(view);
+tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: tex })));
+
+let scaleVal = 3600, t = 0, started = false, flowOn = false, paused = false, native = false, dark = false;
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// Frequency: human hearing (20 Hz to 20 kHz); at scale 3600 the range moves into ultrasonic (20 kHz to 100 kHz)
+function hzOf(v) { return scaleVal === 3600 ? 20000 * Math.pow(5, v) : 20 * Math.pow(1000, v); }
+function hzLabel(v) { const h = hzOf(v); return h >= 1000 ? (h / 1000).toFixed(1) + ' kHz' : Math.round(h) + ' Hz'; }
+function visHz(v) { return 0.15 + 1.6 * v; }   // on-screen pulse rate (kept watchable)
+// Pressure: parabola through zero. Negative = black hole (left max), positive = white hole (right max)
+function pAmp(p) { return Math.sign(p) * p * p; }
+// End and edge controls: exaggerated response
+function dram(x) { return Math.pow(x, 1.6); }
+
+// ---------- controls ----------
+function row(parent, html) { const d = document.createElement('div'); d.className = 'row'; d.innerHTML = html; parent.appendChild(d); return d; }
+function slider(parent, key, label, min, max, step, fmt) {
+  const d = row(parent, `<span>${label}</span><span><input type="range" min="${min}" max="${max}" step="${step}" value="${S[key]}"> <span class="val"></span></span>`);
+  const inp = d.querySelector('input'), sp = d.querySelector('.val');
+  const show = () => { sp.textContent = fmt ? fmt(S[key]) : Number(S[key]).toFixed(2); };
+  inp.addEventListener('input', () => { S[key] = parseFloat(inp.value); show(); });
+  show();
+  return { refresh: show };
+}
+function box(panel, title) { const b = document.createElement('div'); b.className = 'box'; b.innerHTML = `<div class="title">${title}</div>`; panel.appendChild(b); return b; }
+function btn(parent, label, onClick) { const b = document.createElement('button'); b.className = 'btn'; b.textContent = label; b.addEventListener('click', () => onClick(b)); parent.appendChild(b); return b; }
+function seg(x0, y0, x1, y1, w) {
+  for (const [L, col] of [[LB, '#000'], [LW, '#fff'], [LC, NATIVE]]) {
+    L.g.strokeStyle = col; L.g.lineWidth = w;
+    L.g.beginPath(); L.g.moveTo(x0, y0); L.g.lineTo(x1, y1); L.g.stroke();
+  }
+}
+function compose(srcLayer) {
+  vg.setTransform(1, 0, 0, 1, 0, 0);
+  vg.globalAlpha = 1; vg.globalCompositeOperation = 'source-over';
+  vg.fillStyle = dark ? '#000' : '#fff';
+  vg.fillRect(0, 0, view.width, view.height);
+  vg.drawImage(srcLayer.c, 0, 0);
+  vg.drawImage(PU.c, 0, 0);
+}
+function pulseRings(cx, cy, amp) {
+  // Pressure wave rings: black-hole (negative) rings are dark, white-hole (positive) rings are bright
+  const g = PU.g;
+  g.clearRect(0, 0, W, H);
+  if (!cx) return;
+  for (let k = 0; k < 3; k++) {
+    const r = (t * 140 * visHz(S.freq) + k * 180) % 600;
+    const a = S.wave * (1 - r / 600) * 0.5 * Math.abs(amp);
+    g.strokeStyle = amp < 0 ? `rgba(0,0,0,${a})` : `rgba(${dark ? 255 : 255},${dark ? 255 : 255},255,${a})`;
+    if (amp > 0 && !dark) g.strokeStyle = `rgba(0,0,0,${a * 0.15})`;
+    g.lineWidth = 1.2;
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+  }
+}
+// ---------- water (rebuilt from the initial sample: precomputed river tree that grows in time) ----------
+const S = { init: 5, delta: 0.5, swirlEnd: 0.4, swirlEdge: 0.3, flow: 0.5, pulse: 0.6, pressure: 0, freq: 0.5, wave: 0.6 };
+const NATIVE = '#3a8cff';
+const SPEED_RIV = 140;
+let segs = [], si = 0, center = null, sound = null, lakeR = 0, lakePainted = 0, specks = [], lakeTarget = 60;
+
+function bush(list, x, y, ang, len, depth, spread, w, t) {
+  if (depth <= 0 || len < 3) return;
+  const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len, t2 = t + len / SPEED_RIV;
+  list.push({ x0: x, y0: y, x1: x2, y1: y2, w, t: t2 });
+  const k = rnd(0.7, 1.0);
+  bush(list, x2, y2, ang + rnd(-0.15, 0.15), len * k, depth - 1, spread, w * 0.82, t2);
+  bush(list, x2, y2, ang + spread * rnd(0.7, 1.2), len * k * rnd(0.7, 0.9), depth - 1, spread, w * 0.7, t2);
+  if (Math.random() < 0.7) bush(list, x2, y2, ang - spread * rnd(0.7, 1.2), len * k * rnd(0.6, 0.9), depth - 1, spread, w * 0.7, t2);
+}
+// Delta: size slider scales length and branch count, with a built-in organic range per river
+function mouth(list, x, y, a, kind, w, t, dsz) {
+  const n = 3 + Math.round(9 * dram(S.delta));
+  const len = (20 + 200 * dram(S.delta)) * dsz;
+  if (kind === 'fan') {
+    for (let k = 0; k < n; k++) bush(list, x, y, a + (k - n / 2) * (0.9 / n) + rnd(-0.06, 0.06), len * rnd(0.6, 1.1), 2, 0.5, w * 0.5, t);
+  } else if (kind === 'dendritic') {
+    bush(list, x, y, a + rnd(0.3, 0.5), len, 4, 0.45, w * 0.6, t);
+    bush(list, x, y, a - rnd(0.3, 0.6), len * 0.8, 3, 0.5, w * 0.5, t);
+  } else {
+    for (let k = 0; k < n; k++) {
+      const off = (k - n / 2) * 6, ox = -Math.sin(a) * off, oy = Math.cos(a) * off;
+      for (let s = 0; s < 10; s++) {
+        const x0 = x + ox + Math.cos(a) * s * (len / 10), y0 = y + oy + Math.sin(a) * s * (len / 10);
+        list.push({ x0, y0, x1: x0 + Math.cos(a) * len / 10, y1: y0 + Math.sin(a) * len / 10, w: 1.1, t: t + s * 0.05 });
+      }
+    }
+  }
+}
+function buildRiver(list, x, y, ang, len, kind, minor, t0, dsz) {
+  let cx = x, cy = y, a = ang, t = t0;
+  const steps = Math.floor(len / 12);
+  const w0 = minor ? 4.2 : 2.2;
+  const branchAt = minor ? Math.floor(steps * 0.25) : Math.floor(steps * 0.6);
+  for (let s = 0; s < steps; s++) {
+    a += rnd(-0.07, 0.07);
+    const nx = cx + Math.cos(a) * 12, ny = cy + Math.sin(a) * 12;
+    t += 12 / SPEED_RIV;
+    list.push({ x0: cx, y0: cy, x1: nx, y1: ny, w: w0 * (1 - 0.4 * s / steps), t });
+    if (s === branchAt) mouth(list, nx, ny, a, kind, w0, t, dsz);
+    cx = nx; cy = ny;
+  }
+  // end swirl (swirl at ends slider)
+  const sw = dram(S.swirlEnd) * 16;
+  if (sw > 0.5) {
+    let px = cx, py = cy;
+    for (let k = 1; k <= 14; k++) {
+      const an = k / 14 * Math.PI * 2 * (1 + S.swirlEnd), rr = sw * (1 - k / 14);
+      const nx2 = cx + Math.cos(an + a) * rr, ny2 = cy + Math.sin(an + a) * rr;
+      list.push({ x0: px, y0: py, x1: nx2, y1: ny2, w: 0.9, t: t + k * 0.03 });
+      px = nx2; py = ny2;
+    }
+  }
+}
+function buildWater(x, y) {
+  const list = [];
+  const kinds = ['fan', 'dendritic', 'braided'];
+  for (let k = 0; k < S.init; k++) {
+    const minor = k % 4 === 3;
+    const dsz = rnd(0.6, 1.4);                       // organic range: no two deltas match
+    buildRiver(list, x, y, k / S.init * Math.PI * 2 + rnd(-0.1, 0.1), (minor ? 420 : 300) * rnd(0.85, 1.15), kinds[k % 3], minor, 0, dsz);
+  }
+  for (let k = 0; k < 8; k++) { const a = rnd(0, Math.PI * 2); bush(list, x + Math.cos(a) * 60, y + Math.sin(a) * 60, a, 14, 6, 0.55, 1.0, 0.5); }
+  // edge swirls around the lake boundary (edge swirl slider)
+  const ne = Math.round(10 + 40 * dram(S.swirlEdge));
+  for (let k = 0; k < ne; k++) {
+    const an = rnd(0, Math.PI * 2), ex = x + Math.cos(an) * lakeTarget, ey = y + Math.sin(an) * lakeTarget;
+    let px = ex, py = ey;
+    for (let q = 1; q <= 6; q++) {
+      const r = 8 * dram(S.swirlEdge) * (1 - q / 7), aa = an + q * 0.9;
+      const nx2 = ex + Math.cos(aa) * r, ny2 = ey + Math.sin(aa) * r;
+      list.push({ x0: px, y0: py, x1: nx2, y1: ny2, w: 0.8, t: 2 + Math.random() * 8 });
+      px = nx2; py = ny2;
+    }
+  }
+  list.sort((p, q) => p.t - q.t);
+  return list;
+}
+
+function drawLake() {
+  if (!center || lakeR - lakePainted < 1) return;
+  lakePainted = lakeR;
+  for (const [L, col] of [[LB, '#000'], [LW, '#fff'], [LC, NATIVE]]) {
+    L.g.fillStyle = col; L.g.beginPath();
+    for (let k = 0; k <= 48; k++) {
+      const a = k / 48 * Math.PI * 2;
+      const rr = lakeR * (0.8 + 0.12 * Math.sin(3 * a + 1.3) + 0.08 * Math.sin(7 * a + 0.4));
+      const px = center.x + Math.cos(a) * rr, py = center.y + Math.sin(a) * rr;
+      k ? L.g.lineTo(px, py) : L.g.moveTo(px, py);
+    }
+    L.g.closePath(); L.g.fill();
+  }
+}
+
+// Growth by time: the tree was built in advance, so the field only reveals segments up to the current time
+let et = 0;
+function growWater(dt) {
+  et = t * SPEED[scaleVal] / 2;
+  lakeR = Math.min(lakeTarget, et * 25);
+  drawLake();
+  while (si < segs.length && segs[si].t <= et) {
+    const s = segs[si++];
+    seg(s.x0, s.y0, s.x1, s.y1, s.w);
+  }
+}
+
+// Flow to the lake: specks ride the river segments inward (flow slider and the second click)
+function moveSpecks(dt) {
+  if (!flowOn || si < 2) return;
+  if (specks.length < 160 && Math.random() < 0.5) specks.push({ i: (Math.random() * si) | 0, u: 1, w: 0 });
+  for (const p of specks) {
+    const s = segs[p.i];
+    const speed = (0.3 + 1.6 * S.flow) * (0.6 + s.w * 0.4) * dt * 60 * SPEED[scaleVal] / 60;
+    p.u -= speed * 0.05;
+    if (p.u < 0) p.dead = true;
+  }
+  specks = specks.filter(p => !p.dead);
+}
+function drawPulse() {
+  pulseRings(sound && sound.x, sound && sound.y, pAmp(S.pressure));
+  const g = PU.g;
+  g.fillStyle = dark ? '#fff' : '#000';
+  for (const p of specks) {
+    const s = segs[p.i];
+    if (!s) continue;
+    g.beginPath();
+    g.arc(s.x1 + (s.x0 - s.x1) * p.u, s.y1 + (s.y0 - s.y1) * p.u, 1.6, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+function reset() {
+  segs = []; si = 0; center = null; sound = null; lakeR = 0; lakePainted = 0; specks = []; flowOn = false; paused = false; t = 0;
+  for (const L of [LB, LW, LC, PU]) L.g.clearRect(0, 0, W, H);
+  timerEl.textContent = '60 s';
+}
+
+// ---------- panel ----------
+const panel = document.getElementById('panel');
+const topBox = box(panel, 'Water · fluid dynamics + piping');
+btn(topBox, 'Pause', b => { if (!started) return; paused = !paused; b.textContent = paused ? 'Resume' : 'Pause'; });
+btn(topBox, 'Dark mode', b => { dark = !dark; b.textContent = dark ? 'Light mode' : 'Dark mode'; });
+btn(topBox, 'Native color: off', b => { native = !native; b.textContent = 'Native color: ' + (native ? 'on' : 'off'); });
+btn(topBox, 'Reset (R)', () => reset());
+const timerEl = document.createElement('div'); timerEl.className = 'big'; timerEl.textContent = '60 s'; topBox.appendChild(timerEl);
+const sr = row(topBox, '<span>Scale</span>');
+const scaleGroup = document.createElement('span');
+for (const v of [30, 60, 3600]) {
+  const l = document.createElement('label'); l.innerHTML = `<input type="radio" name="sc" value="${v}" ${v === scaleVal ? 'checked' : ''}>${v} `;
+  l.querySelector('input').addEventListener('change', () => { scaleVal = v; sFreq.refresh(); });
+  scaleGroup.appendChild(l);
+}
+sr.appendChild(scaleGroup);
+
+const pulseBox = box(panel, 'Sound pulse');
+slider(pulseBox, 'pressure', 'Pressure (black < 0 > white)', -1, 1, 0.01, v => (v >= 0 ? '+' : '') + pAmp(v).toFixed(2));
+const sFreq = slider(pulseBox, 'freq', 'Frequency', 0, 1, 0.005, v => hzLabel(v));
+slider(pulseBox, 'wave', 'Wave visibility', 0, 1, 0.01);
+
+const elBox = box(panel, 'Water structure');
+slider(elBox, 'init', 'Initial branches', 3, 12, 1);
+slider(elBox, 'delta', 'River delta size', 0, 1, 0.01, v => dram(v).toFixed(2));
+slider(elBox, 'swirlEnd', 'Swirl at ends', 0, 1, 0.01, v => dram(v).toFixed(2));
+slider(elBox, 'swirlEdge', 'Edge swirl', 0, 1, 0.01, v => dram(v).toFixed(2));
+slider(elBox, 'flow', 'Flow to lake', 0, 1, 0.01);
+slider(elBox, 'pulse', 'Pulse wave effect', 0, 1, 0.01);
+
+// ---------- clicks and loop ----------
+document.addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') reset(); });
+renderer.domElement.addEventListener('mousedown', e => {
+  const p = { x: e.clientX, y: e.clientY };
+  if (!started) { started = true; sound = p; }                                   // click 1: sound source
+  else if (!center) { center = p; segs = buildWater(center.x, center.y); si = 0; }  // click 2: river structure
+  else if (!flowOn) flowOn = true;                                                // click 3: flow
+});
+
+let last = performance.now();
+function frame() {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (started && !paused) { t += dt; growWater(dt); moveSpecks(dt); }
+  drawPulse();
+  const pulseMod = 1 + 0.3 * S.pulse * pAmp(S.pressure) + 0.2 * S.pulse * Math.sin(2 * Math.PI * visHz(S.freq) * t);
+  vg.setTransform(1, 0, 0, 1, 0, 0);
+  vg.globalAlpha = 1; vg.globalCompositeOperation = 'source-over';
+  vg.fillStyle = dark ? '#000' : '#fff'; vg.fillRect(0, 0, view.width, view.height);
+  vg.globalAlpha = Math.min(1, pulseMod); vg.drawImage((native ? LC : (dark ? LW : LB)).c, 0, 0);
+  vg.globalAlpha = 1; vg.drawImage(PU.c, 0, 0);
+  tex.needsUpdate = true;
+  if (started) {
+    const left = Math.max(0, Math.ceil(DUR - t));
+    timerEl.textContent = left > 0 ? left + ' s' : 'Final forms';
+    if (t >= DUR) paused = true;
+  }
+  renderer.render(scene, cam);
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>
