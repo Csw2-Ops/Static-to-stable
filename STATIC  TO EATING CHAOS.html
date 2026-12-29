@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Contrarian Static: Three Centers</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { width: 100vw; height: 100vh; image-rendering: pixelated; cursor: crosshair; }
+  #hint { position: fixed; bottom: 10px; left: 12px; color: #888; font: 14px monospace; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint"></div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const hint = document.getElementById('hint');
+const boltCanvas = document.createElement('canvas');
+const boltCtx = boltCanvas.getContext('2d', { willReadFrequently: true });
+const CELL = 3;
+const FLOW_PERIOD = 40;     // frames between inward flow pulses
+
+let cols, rows, img, out, state, next, lock, lockVal;
+let tips = [], flows = [], bolts = [], revealed = 0;
+let t = 0, stage = 0;
+let S = null, Wc = null, L = null;
+let tS = 0, tW = 0, tL = 0;
+let maxR = 1;
+
+const names = [
+  'Click to place the Sound center',
+  'Click to place the Water center',
+  'Click to place the Light center',
+  'Click to start a new field (R to clear)'
+];
+
+function resize() {
+  canvas.width = Math.ceil(innerWidth / CELL);
+  canvas.height = Math.ceil(innerHeight / CELL);
+  cols = canvas.width; rows = canvas.height;
+  boltCanvas.width = cols; boltCanvas.height = rows;
+  img = ctx.createImageData(cols, rows);
+  out = img.data;
+  const n = cols * rows;
+  state = new Uint8Array(n); next = new Uint8Array(n);
+  lock = new Uint8Array(n); lockVal = new Uint8Array(n);
+  for (let i = 0; i < n; i++) state[i] = Math.random() < 0.5 ? 1 : 0;
+  maxR = Math.hypot(cols, rows);
+  reset(true);
+}
+addEventListener('resize', resize);
+
+function reset(soft) {
+  S = Wc = L = null;
+  lock.fill(0);
+  tips = []; flows = []; bolts = []; revealed = 0;
+  boltCtx.clearRect(0, 0, cols, rows);
+  t = 0; stage = 0;
+  if (!soft) resize();
+}
+
+// Jagged, branching lightning tree from the Light center
+function growBolt(x, y, a, len, depth, segs, origin) {
+  let cx = x, cy = y;
+  for (let s = 0; s < len; s += 2) {
+    a += (Math.random() - 0.5) * 1.1;
+    const nx = cx + Math.cos(a) * 2, ny = cy + Math.sin(a) * 2;
+    const d = Math.hypot(cx - origin.x, cy - origin.y);
+    segs.push({ x0: cx, y0: cy, x1: nx, y1: ny, d, depth });
+    if (depth < 3 && Math.random() < 0.05)
+      growBolt(cx, cy, a + (Math.random() < 0.5 ? 0.9 : -0.9) + Math.random() * 0.4,
+               len * 0.55, depth + 1, segs, origin);
+    cx = nx; cy = ny;
+  }
+}
+
+canvas.addEventListener('mousedown', e => {
+  if (stage === 3) { reset(false); }
+  const p = { x: e.clientX / CELL, y: e.clientY / CELL };
+  if (stage === 0) {
+    S = p; tS = t;
+    for (let k = 0; k < 60; k++)
+      tips.push({ x: p.x, y: p.y, dir: Math.random() * 6.28, v: Math.random() < 0.5 ? 1 : 0, age: 0 });
+  } else if (stage === 1) {
+    Wc = p; tW = t;
+  } else if (stage === 2) {
+    L = p; tL = t;
+    const segs = [];
+    for (let k = 0; k < 6; k++) growBolt(p.x, p.y, Math.random() * 6.28, 160, 0, segs, p);
+    bolts = segs;
+  }
+  stage++;
+});
+addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') reset(false); });
+
+function nearestOther(x, y) {
+  const c = [];
+  if (Wc) c.push(Wc);
+  if (L) c.push(L);
+  let best = null, bd = Infinity;
+  for (const o of c) { const d = Math.hypot(o.x - x, o.y - y); if (d < bd) { bd = d; best = o; } }
+  return best;
+}
+
+function frame() {
+  t++;
+  hint.textContent = names[Math.min(stage, 3)];
+
+  // Sound: mycelium tips grow outward, denser near the center, attracted toward other centers
+  if (S && tips.length) {
+    for (const tp of tips) {
+      tp.age++;
+      const d = Math.hypot(tp.x - S.x, tp.y - S.y);
+      const tgt = nearestOther(tp.x, tp.y);
+      if (tgt) {
+        const want = Math.atan2(tgt.y - tp.y, tgt.x - tp.x);
+        let diff = want - tp.dir;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        tp.dir += diff * 0.03;
+      }
+      tp.dir += (Math.random() - 0.5) * 0.6;
+      const step = 0.6 + 0.6 * (1 - Math.min(1, d / (maxR * 0.5)));
+      tp.x += Math.cos(tp.dir) * step;
+      tp.y += Math.sin(tp.dir) * step;
+      const ix = Math.round(tp.x), iy = Math.round(tp.y);
+      if (ix < 0 || iy < 0 || ix >= cols || iy >= rows || tp.age > 1500) { tp.dead = true; continue; }
+      const j = iy * cols + ix;
+      if (!lock[j]) { lock[j] = 1; lockVal[j] = tp.v; }
+      // Clumping: thicken the string into small blobs
+      if (Math.random() < 0.3) {
+        const cx = ix + ((Math.random() * 3) | 0) - 1, cy = iy + ((Math.random() * 3) | 0) - 1;
+        if (cx >= 0 && cy >= 0 && cx < cols && cy < rows && !lock[cy * cols + cx]) {
+          lock[cy * cols + cx] = 1; lockVal[cy * cols + cx] = tp.v;
+        }
+      }
+      // Branching, more often near the center
+      const pBranch = 0.012 + 0.04 * (1 - Math.min(1, d / (maxR * 0.5)));
+      if (Math.random() < pBranch && tips.length < 4000)
+        tips.push({ x: tp.x, y: tp.y, dir: tp.dir + (Math.random() < 0.5 ? 1.1 : -1.1), v: tp.v, age: tp.age });
+    }
+    tips = tips.filter(tp => !tp.dead);
+
+    // Flow pulse: every interval, particles are released at the outer network and travel inward
+    if (t % FLOW_PERIOD === 0) {
+      for (let k = 0; k < 250 && flows.length < 3000; k++) {
+        const x = (Math.random() * cols) | 0, y = (Math.random() * rows) | 0;
+        if (lock[y * cols + x] && Math.hypot(x - S.x, y - S.y) > maxR * 0.1)
+          flows.push({ x, y });
+      }
+    }
+    for (const f of flows) {
+      let bx = f.x, by = f.y, bd = Math.hypot(f.x - S.x, f.y - S.y);
+      for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+        const nx = f.x + ox, ny = f.y + oy;
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+        if (!lock[ny * cols + nx]) continue;
+        const nd = Math.hypot(nx - S.x, ny - S.y);
+        if (nd < bd) { bd = nd; bx = nx; by = ny; }
+      }
+      f.x = bx; f.y = by; f.dead = (bx === f.x && by === f.y && bd > 1.5 && false);
+    }
+    flows = flows.filter(f => Math.hypot(S.x - f.x, S.y - f.y) > 1.5);
+  }
+
+  // Light: bolt grows outward and stays lit; thicker as it reaches further
+  let mask = null;
+  if (L && bolts.length) {
+    const revealLen = (t - tL) * 3;
+    boltCtx.strokeStyle = '#fff';
+    boltCtx.lineCap = 'round';
+    while (revealed < bolts.length && bolts[revealed].d <= revealLen) {
+      const s = bolts[revealed];
+      boltCtx.lineWidth = Math.min(4, 0.6 + s.d * 0.02) * (1 - s.depth * 0.25);
+      boltCtx.beginPath();
+      boltCtx.moveTo(s.x0, s.y0); boltCtx.lineTo(s.x1, s.y1);
+      boltCtx.stroke();
+      revealed++;
+    }
+    mask = boltCtx.getImageData(0, 0, cols, rows).data;
+  }
+
+  // Water: pulls the static inward and holds a shimmering lake
+  const waterR = Wc ? (t - tW) * 1.2 : 0;
+  const lakeR = Wc ? Math.min(waterR, 6 + (t - tW) * 0.05) : 0;
+  const waterStrength = Wc ? Math.min(1, (t - tW) / 400) : 0;
+
+  // Build the next binary field
+  const refresh = 0.25 + 0.75 * (1 - Math.min(1, t / 2500));  // randomness settles over time
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const i = y * cols + x;
+    let v = state[i];
+
+    if (lock[i]) {
+      v = lockVal[i];
+    } else if (Wc && Math.hypot(x - Wc.x, y - Wc.y) < waterR) {
+      const dx = x - Wc.x, dy = y - Wc.y, d = Math.hypot(dx, dy) || 1;
+      if (d < lakeR) {
+        v = Math.sin(t * 0.05 + x * 0.25) * Math.cos(y * 0.25 - t * 0.03) > 0 ? 1 : 0;
+      } else {
+        const pull = waterStrength * 4 * (1 - d / (waterR + 1));
+        const sx = Math.round(Wc.x + (d + pull) * dx / d);
+        const sy = Math.round(Wc.y + (d + pull) * dy / d);
+        if (sx >= 0 && sy >= 0 && sx < cols && sy < rows) v = state[sy * cols + sx];
+      }
+    } else if (Math.random() < refresh) {
+      v = Math.random() < 0.5 ? 1 : 0;
+    }
+
+    // Weather: interference between centers decides which way the static leans
+    if (!lock[i] && S && (Wc || L)) {
+      const dS = Math.hypot(x - S.x, y - S.y);
+      const dO = Wc ? Math.hypot(x - Wc.x, y - Wc.y) : Math.hypot(x - L.x, y - L.y);
+      const wave = Math.sin(dS * 0.15 - dO * 0.12 + t * 0.03) * Math.exp(-Math.min(dS, dO) / 200);
+      if (Math.random() < Math.abs(wave) * 0.5) v = wave > 0 ? 1 : 0;
+    }
+
+    // Lightning: bolt pixels are white; nearby static is drawn toward it
+    if (mask && !lock[i]) {
+      if (mask[i * 4 + 3] > 0) v = 1;
+      else if (Math.random() < 0.15) {
+        const ox = x + ((Math.random() * 5) | 0) - 2, oy = y + ((Math.random() * 5) | 0) - 2;
+        if (ox >= 0 && oy >= 0 && ox < cols && oy < rows && mask[(oy * cols + ox) * 4 + 3] > 0) v = 1;
+      }
+    }
+
+    next[i] = v;
+  }
+
+  // Separation: majority smoothing consolidates black and white into larger regions over time
+  const smooth = Math.min(1, t / 1500);
+  for (let y = 1; y < rows - 1; y++) for (let x = 1; x < cols - 1; x++) {
+    const i = y * cols + x;
+    if (lock[i] || (mask && mask[i * 4 + 3] > 0)) continue;
+    if (Math.random() > smooth) continue;
+    let sum = 0;
+    for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) sum += next[i + oy * cols + ox];
+    next[i] = sum >= 5 ? 1 : (sum <= 4 ? 0 : next[i]);
+  }
+
+  [state, next] = [next, state];
+
+  // Render strictly black or white
+  for (let i = 0, p = 0; i < cols * rows; i++, p += 4) {
+    const c = state[i] ? 255 : 0;
+    out[p] = out[p + 1] = out[p + 2] = c;
+    out[p + 3] = 255;
+  }
+
+  // Flow particles travel as white points along the mycelium
+  for (const f of flows) {
+    const p = (f.y * cols + f.x) * 4;
+    out[p] = out[p + 1] = out[p + 2] = 255;
+  }
+
+  ctx.putImageData(img, 0, 0);
+  requestAnimationFrame(frame);
+}
+
+resize();
+frame();
+</script>
+</body>
+</html>

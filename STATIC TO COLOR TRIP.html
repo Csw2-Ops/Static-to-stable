@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Contrarian Static: Three Centers</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { width: 100vw; height: 100vh; image-rendering: pixelated; cursor: crosshair; }
+  #hint { position: fixed; bottom: 10px; left: 12px; color: #888; font: 14px monospace; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint"></div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const hint = document.getElementById('hint');
+const CELL = 3;
+
+let cols, rows, img, out, field, next, lock, lockVal, h;
+let tips = [];
+let t = 0, stage = 0;
+let S = null, Wc = null, L = null;
+let tS = 0, tW = 0, tL = 0;
+let refreshRate = 1;
+
+const names = [
+  'Click to place the Sound center',
+  'Click to place the Water center',
+  'Click to place the Light center',
+  'Click to start a new field (R to clear)'
+];
+
+function resize() {
+  canvas.width = Math.ceil(innerWidth / CELL);
+  canvas.height = Math.ceil(innerHeight / CELL);
+  cols = canvas.width; rows = canvas.height;
+  img = ctx.createImageData(cols, rows);
+  out = img.data;
+  const n = cols * rows;
+  field = new Uint8Array(n);
+  next = new Uint8Array(n);
+  lock = new Uint8Array(n);
+  lockVal = new Uint8Array(n);
+  h = new Float32Array(n);
+  for (let i = 0; i < n; i++) field[i] = Math.random() * 255;
+  tips = [];
+}
+addEventListener('resize', resize);
+resize();
+
+function reset() {
+  S = Wc = L = null;
+  lock.fill(0);
+  tips = [];
+  refreshRate = 1;
+  t = 0; stage = 0;
+}
+
+canvas.addEventListener('mousedown', e => {
+  if (stage === 3) reset();
+  const p = { x: e.clientX / CELL, y: e.clientY / CELL };
+  if (stage === 0) { S = p; tS = t; }
+  else if (stage === 1) { Wc = p; tW = t; refreshRate = 0.85; }
+  else if (stage === 2) { L = p; tL = t; }
+  stage++;
+});
+addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') reset(); });
+
+function hsl(hd, s, l) {
+  const k = n => (n + hd / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return [f(0) * 255, f(8) * 255, f(4) * 255];
+}
+
+function frame() {
+  t++;
+  hint.textContent = names[Math.min(stage, 3)];
+  const ringR = S ? (t - tS) * 3.2 : -1;      // four times faster than before
+  const waterR = Wc ? (t - tW) * 1.2 : 0;
+  const waterStrength = Wc ? Math.min(1, (t - tW) / 400) : 0;
+  const lakeR = Wc ? Math.min(waterR, 6 + (t - tW) * 0.05) : 0;
+  const lightR = L ? (t - tL) * 12 : -1;
+  const lightStrength = L ? Math.min(1, (t - tL) / 150) : 0;
+
+  // Sound: the ring locks cells it crosses, then mycelium tips spread strings and clumps
+  if (S) {
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      const i = y * cols + x;
+      const d = Math.hypot(x - S.x, y - S.y);
+      if (!lock[i] && Math.abs(d - ringR) < 1) {
+        lock[i] = 1; lockVal[i] = field[i] > 127 ? 255 : 0;
+        if (Math.random() < 0.05) tips.push({ x, y, dir: Math.random() * 6.28, v: lockVal[i], age: 0 });
+      }
+    }
+    for (let k = 0; k < tips.length; k++) {
+      const tp = tips[k];
+      tp.age++;
+      tp.dir += (Math.random() - 0.5) * 0.6;          // wandering strings
+      tp.x += Math.cos(tp.dir); tp.y += Math.sin(tp.dir);
+      const ix = Math.round(tp.x), iy = Math.round(tp.y);
+      if (ix < 0 || iy < 0 || ix >= cols || iy >= rows || tp.age > 600) { tp.dead = true; continue; }
+      const j = iy * cols + ix;
+      if (!lock[j]) { lock[j] = 1; lockVal[j] = tp.v; }
+      if (Math.random() < 0.5) {                      // clumps alongside the string
+        const cx = ix + ((Math.random() * 3) | 0) - 1, cy = iy + ((Math.random() * 3) | 0) - 1;
+        if (cx >= 0 && cy >= 0 && cx < cols && cy < rows && !lock[cy * cols + cx]) {
+          lock[cy * cols + cx] = 1; lockVal[cy * cols + cx] = tp.v;
+        }
+      }
+      if (Math.random() < 0.02) tips.push({ x: tp.x, y: tp.y, dir: tp.dir + (Math.random() < 0.5 ? 1.2 : -1.2), v: tp.v, age: tp.age });
+    }
+    tips = tips.filter(tp => !tp.dead && tips.length < 4000);
+  }
+
+  // Build the next field: water pulls particles inward, unlocked static refreshes
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const i = y * cols + x;
+    let v;
+    if (lock[i]) {
+      v = lockVal[i];
+      if (Math.random() < 0.002) lockVal[i] = 255 - lockVal[i];
+    } else if (Wc && Math.hypot(x - Wc.x, y - Wc.y) < waterR) {
+      const dx = x - Wc.x, dy = y - Wc.y, d = Math.hypot(dx, dy) || 1;
+      if (d < lakeR) {
+        // lake: pooled particles settle to a smooth, slightly shimmering dark-to-light mix
+        v = 110 + 40 * Math.sin(t * 0.03 + x * 0.2) * Math.cos(y * 0.2);
+      } else {
+        // sample from farther out, so particles appear to flow toward the center
+        const pull = waterStrength * 4 * (1 - d / (waterR + 1));
+        const sx = Math.round(Wc.x + (d + pull) * dx / d);
+        const sy = Math.round(Wc.y + (d + pull) * dy / d);
+        v = (sx >= 0 && sy >= 0 && sx < cols && sy < rows) ? field[sy * cols + sx] : field[i];
+      }
+    } else {
+      v = Math.random() < refreshRate ? Math.random() * 255 : field[i];
+    }
+    next[i] = v;
+  }
+  [field, next] = [next, field];
+
+  // Light: depth from a blurred height map, plus color where flow and brightness interact
+  if (L || true) {
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      let s = 0, c = 0;
+      for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+        const nx = x + ox, ny = y + oy;
+        if (nx >= 0 && ny >= 0 && nx < cols && ny < rows) { s += field[ny * cols + nx]; c++; }
+      }
+      h[y * cols + x] = s / c / 255;
+    }
+  }
+
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const i = y * cols + x, p = i * 4;
+    const hv = h[i];
+    let r = field[i], g = r, b = r;
+
+    if (L) {
+      const d = Math.hypot(x - L.x, y - L.y);
+      if (d < lightR) {
+        // depth: peaks bright, valleys dark
+        const depth = Math.pow(hv, 1.6) * 255;
+        r = g = b = depth;
+        const hx = h[y * cols + Math.min(cols - 1, x + 1)] - h[y * cols + Math.max(0, x - 1)];
+        const hy = h[Math.min(rows - 1, y + 1) * cols + x] - h[Math.max(0, y - 1) * cols + x];
+        const flow = Math.abs(hx) + Math.abs(hy);          // pressure gradient
+        const interact = flow * 6 * lightStrength * hv;   // flow meets brightness
+        if (interact > 0.15) {
+          const [cr, cg, cb] = hsl((flow * 2000 + hv * 240 + t * 0.4) % 360, 0.85, 0.5);
+          const mix = Math.min(1, interact);
+          r = r * (1 - mix) + cr * mix;
+          g = g * (1 - mix) + cg * mix;
+          b = b * (1 - mix) + cb * mix;
+        }
+        if (t - tL < 4) { r = Math.min(255, r + 80); g = Math.min(255, g + 80); b = Math.min(255, b + 80); }
+      }
+    }
+
+    if (S && Math.abs(Math.hypot(x - S.x, y - S.y) - ringR) < 0.8) { r = g = b = 255; }
+
+    out[p] = r; out[p + 1] = g; out[p + 2] = b; out[p + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  requestAnimationFrame(frame);
+}
+
+frame();
+</script>
+</body>
+</html>

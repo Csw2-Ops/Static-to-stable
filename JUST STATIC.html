@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Contrarian Static</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { width: 100vw; height: 100vh; image-rendering: pixelated; cursor: crosshair; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+const CELL = 3;                       // size of each static pixel in screen pixels
+let W, H, cols, rows;
+let noise, still, img, data;
+
+function resize() {
+  canvas.width = Math.ceil(innerWidth / CELL);
+  canvas.height = Math.ceil(innerHeight / CELL);
+  cols = canvas.width;
+  rows = canvas.height;
+  noise = new Uint8ClampedArray(cols * rows);
+  still = new Float32Array(cols * rows);
+  img = ctx.createImageData(cols, rows);
+  data = img.data;
+  for (let i = 0; i < noise.length; i++) noise[i] = Math.random() * 255;
+}
+addEventListener('resize', resize);
+resize();
+
+// Click plants a stillness seed
+canvas.addEventListener('mousedown', e => {
+  const x = Math.floor(e.clientX / CELL);
+  const y = Math.floor(e.clientY / CELL);
+  for (let dy = -2; dy <= 2; dy++)
+    for (let dx = -2; dx <= 2; dx++) {
+      const nx = x + dx, ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < cols && ny < rows)
+        still[ny * cols + nx] = 1;
+    }
+});
+
+function step() {
+  // 1. Spread: stillness branches outward in irregular, noisy directions
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const i = y * cols + x;
+      const s = still[i];
+      if (s < 0.4) continue;
+      if (Math.random() < 0.08 * s) {
+        // pick a random neighbor, like a branching growth front
+        const dx = (Math.random() * 3 | 0) - 1;
+        const dy = (Math.random() * 3 | 0) - 1;
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < cols && ny < rows) {
+          const j = ny * cols + nx;
+          still[j] = Math.min(1, still[j] + 0.25 * s * Math.random());
+        }
+      }
+    }
+  }
+
+  // 2. Update static, slowed by stillness, plus evaporation
+  for (let i = 0; i < noise.length; i++) {
+    const s = still[i];
+    if (Math.random() > s * 0.97) {
+      noise[i] = Math.random() * 255;       // free-changing static
+    }
+    still[i] = s * 0.992;                   // evaporation back to motion
+  }
+
+  // 3. Draw
+  for (let i = 0; i < noise.length; i++) {
+    const v = noise[i];
+    const p = i * 4;
+    data[p] = v; data[p + 1] = v; data[p + 2] = v; data[p + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  requestAnimationFrame(step);
+}
+step();
+</script>
+</body>
+</html>
