@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Static-to-stable</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #08090c; color: #f2f2ee; font: 17px/1.5 "Trebuchet MS", Verdana, sans-serif; }
+  #tv { position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; opacity: .35; }
+  main { position: relative; max-width: 720px; margin: 0 auto; padding: 48px 20px; }
+  h1 { font-size: clamp(2.2rem, 9vw, 4.2rem); line-height: 1; margin: 0 0 12px; }
+  header p { max-width: 52ch; background: #08090cd9; padding: 8px 0; }
+  button { font: inherit; font-weight: bold; background: #ffd23f; color: #111; border: 0; padding: 12px 20px; cursor: pointer; }
+  ol { list-style: none; padding: 0; margin: 32px 0; }
+  li a { display: grid; grid-template-columns: 3.2rem 1fr; gap: 12px; padding: 16px; margin-bottom: 8px;
+         background: #13151bf2; color: inherit; text-decoration: none; border-left: 8px solid var(--c); }
+  li a:hover, li a:focus-visible { background: var(--c); color: #08090c; }
+  :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  .ch { font: bold 1.8rem/1.2 monospace; }
+  strong { display: block; font-size: 1.15rem; }
+  small { font-size: .9rem; }
+  footer { background: #08090cd9; font-size: .9rem; }
+  footer a { color: #ffd23f; }
+</style>
+</head>
+<body>
+<canvas id="tv" aria-hidden="true"></canvas>
+<main>
+  <header>
+    <h1>Static-to-stable</h1>
+    <p>TV static that settles into patterns as you interact with it. Pick a channel, then click inside it. Use your browser’s Back button to return here.</p>
+    <button id="random" type="button">Surprise me</button>
+  </header>
+  <ol id="list"></ol>
+  <footer><a href="https://github.com/Csw2-Ops/Static-to-stable">View the code on GitHub</a></footer>
+</main>
+<script>
+// Known visuals: [file name, title, description]
+const KNOWN = [
+  ["JUST STATIC.html", "Just static", "Click to plant stillness and watch it spread, then fade."],
+  ["STATIC TO COLOR TRIP.html", "Color trip", "Three clicks place sound, water and light."],
+  ["STATIC  TO EATING CHAOS.html", "Eating chaos", "Sound, water and lightning centers grow through the noise."],
+  ["Static_Chaos_Forms.html", "Chaos forms", "Three centers, with sliders and color controls."],
+  ["Contrarian Static_ three.js2B.html", "Three.js static", "A three-click version built on three.js."],
+  ["Water_ element simulator.html", "Water", "Place a lake, then start the flow toward it."],
+  ["Lightning_ element simulator2.html", "Lightning", "Click to strike, then add flow."],
+  ["Mycelium_ element simulator2.html", "Mycelium", "Click to seed, then add flow."]
+];
+const COLORS = ["#ffd23f", "#3fd0ff", "#ff6b6b", "#7cf29c", "#c59bff"];
+const list = document.getElementById("list");
+let files = KNOWN.map(k => k[0]);
+
+function render() {
+  list.textContent = "";
+  files.forEach((file, i) => {
+    const k = KNOWN.find(x => x[0] === file);
+    const li = document.createElement("li");
+    li.innerHTML = '<a><span class="ch"></span><span><strong></strong><small></small></span></a>';
+    const a = li.firstChild;
+    a.href = encodeURIComponent(file);
+    a.style.setProperty("--c", COLORS[i % COLORS.length]);
+    a.querySelector(".ch").textContent = String(i + 2).padStart(2, "0");
+    a.querySelector("strong").textContent = k ? k[1] : file.replace(/\.html$/i, "").replace(/[_\s]+/g, " ");
+    a.querySelector("small").textContent = k ? k[2] : "New channel. Click to tune in.";
+    list.appendChild(li);
+  });
+}
+render();
+
+// Pick up newly uploaded HTML files; keep the list above if GitHub can't be reached
+fetch("https://api.github.com/repos/Csw2-Ops/Static-to-stable/contents")
+  .then(r => r.ok ? r.json() : Promise.reject())
+  .then(items => {
+    const found = items.filter(f => f.type === "file" && /\.html$/i.test(f.name) && f.name !== "index.html").map(f => f.name);
+    if (!found.length) return;
+    const order = KNOWN.map(k => k[0]);
+    files = order.filter(n => found.includes(n)).concat(found.filter(n => !order.includes(n)));
+    render();
+  })
+  .catch(() => {});
+
+document.getElementById("random").onclick = () => {
+  location.href = encodeURIComponent(files[Math.floor(Math.random() * files.length)]);
+};
+
+// Background static that goes still around the pointer
+const tv = document.getElementById("tv"), ctx = tv.getContext("2d");
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let img, mx = -999, my = -999;
+function resize() {
+  tv.width = Math.ceil(innerWidth / 4); tv.height = Math.ceil(innerHeight / 4);
+  img = ctx.createImageData(tv.width, tv.height);
+  draw(true);
+}
+function draw(all) {
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const x = (i / 4) % tv.width, y = Math.floor(i / 4 / tv.width);
+    if (!all && Math.hypot(x - mx, y - my) < 30) continue;
+    d[i] = d[i + 1] = d[i + 2] = Math.random() * 255;
+    d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+addEventListener("resize", resize);
+addEventListener("pointermove", e => { mx = e.clientX / 4; my = e.clientY / 4; });
+resize();
+if (!calm) (function loop() { draw(false); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
