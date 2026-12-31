@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Conic Depth Simulator</title>
+<meta name="claude:search" content="Interactive 3D simulator of conic-section lines (circle, ellipse, parabola, hyperbola as eccentricity e changes) stacked as layers to test depth of a Hilbert-space-like basis, inside a square frame on a floor plane. Six force controls with on/off buttons and sliders, orbit and zoom camera, light and dark mode. Similar to an eccentricity animation or orbit playground.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#eef1f4;--panel:#fafbfc;--ink:#1d2733;--mute:#66727f;--line:#cfd6de;--accent:#2f5fd0;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b1016;--panel:#111821;--ink:#e6edf4;--mute:#8896a5;--line:#243040;--accent:#6aaeff}}
+:root[data-theme="dark"]{--bg:#0b1016;--panel:#111821;--ink:#e6edf4;--mute:#8896a5;--line:#243040;--accent:#6aaeff}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 "Avenir Next","Segoe UI",system-ui,sans-serif}
+.app{display:flex;flex-wrap:wrap;gap:16px;max-width:1120px;margin:0 auto;padding:16px;align-items:flex-start}
+.stage{flex:1 1 420px;min-width:0}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:12px}
+h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.01em}
+.frame{position:relative;aspect-ratio:1;border:1px solid var(--line);background:var(--panel);border-radius:4px;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.hud{position:absolute;left:12px;top:10px;font:600 15px/1.3 Georgia,"Times New Roman",serif;font-style:italic;pointer-events:none}
+.hud small{display:block;font:12px/1.4 "Avenir Next","Segoe UI",system-ui,sans-serif;font-style:normal;color:var(--mute)}
+.hint{position:absolute;right:12px;bottom:8px;font-size:12px;color:var(--mute);pointer-events:none}
+.panel{flex:0 0 310px;max-width:100%;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:14px 16px}
+.panel h2{font-size:13px;margin:0 0 8px;color:var(--mute);font-weight:600}
+.panel h2:not(:first-child){margin-top:18px}
+button.mode{font:inherit;font-size:13px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer}
+button.mode:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:center;margin-bottom:12px}
+.row.p{grid-template-columns:1fr}
+.row .nm{display:flex;justify-content:space-between;font-size:13px}
+.row .nm b{font-weight:500}
+.row .nm span{color:var(--mute);font-variant-numeric:tabular-nums}
+.radio{width:20px;height:20px;border-radius:50%;border:2px solid var(--mute);background:none;padding:0;cursor:pointer;position:relative}
+.radio[aria-checked="true"]{border-color:var(--accent)}
+.radio[aria-checked="true"]::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--accent)}
+input[type=range]{width:100%;accent-color:var(--accent);margin:2px 0 0}
+.row.off input{opacity:.45}
+input:disabled{opacity:.5}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage">
+    <div class="top"><h1>Conic depth simulator</h1><button class="mode" id="mode" type="button">Dark mode</button></div>
+    <div class="frame" id="frame">
+      <canvas id="cv" aria-label="3D view of stacked conic curves"></canvas>
+      <div class="hud"><span id="eLab">e = 0.00</span><small id="ov"></small></div>
+      <div class="hint">drag to rotate · scroll or pinch to zoom</div>
+    </div>
+  </div>
+  <div class="panel" id="panel">
+    <h2>Forces</h2><div id="forces"></div>
+    <h2>Conic and depth</h2><div id="params"></div>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script>
+(function(){
+var M=220,LMAX=32,P0=3,HALF=10,RMAX=10,TAU=Math.PI*2;
+var st={e:0,L:12,sp:0.35,spread:0.5,phase:0,gap:6};
+var forces=[
+ {id:'sweep',name:'Eccentricity sweep',max:1,val:0.25,on:true,step:0.01},
+ {id:'spring',name:'Conic spring',max:60,val:25,on:true,step:0.5},
+ {id:'grav',name:'Central gravity',max:60,val:20,on:false,step:0.5},
+ {id:'swirl',name:'Swirl',max:20,val:6,on:false,step:0.1},
+ {id:'turb',name:'Turbulence',max:20,val:6,on:false,step:0.1},
+ {id:'couple',name:'Depth coupling',max:40,val:10,on:true,step:0.5}
+];
+var fmap={};forces.forEach(function(f){fmap[f.id]=f;});
+
+/* ---- UI ---- */
+var eSl;
+function mkRow(parent,cls,name,min,max,step,val,onInput){
+  var row=document.createElement('div');row.className='row '+cls;
+  var wrap=document.createElement('div');
+  var nm=document.createElement('div');nm.className='nm';
+  var b=document.createElement('b');b.textContent=name;var sp=document.createElement('span');
+  nm.appendChild(b);nm.appendChild(sp);
+  var r=document.createElement('input');r.type='range';r.min=min;r.max=max;r.step=step;r.value=val;
+  function show(){sp.textContent=(+r.value).toFixed(step<0.1?2:(step<1?1:0)==0?0:(step<1?1:0));}
+  r.addEventListener('input',function(){show();onInput(+r.value);});show();
+  wrap.appendChild(nm);wrap.appendChild(r);row.appendChild(wrap);parent.appendChild(row);
+  return {row:row,input:r,show:show,wrap:wrap};
+}
+var fbox=document.getElementById('forces');
+forces.forEach(function(f){
+  var o=mkRow(fbox,'f',f.name,0,f.max,f.step,f.val,function(v){f.val=v;});
+  var rb=document.createElement('button');rb.type='button';rb.className='radio';rb.setAttribute('role','radio');
+  rb.setAttribute('aria-label',f.name+' on or off');
+  function sync(){rb.setAttribute('aria-checked',f.on);o.row.classList.toggle('off',!f.on);}
+  rb.addEventListener('click',function(){f.on=!f.on;sync();if(f.id==='sweep')sweepToggled();});
+  o.row.insertBefore(rb,o.wrap);sync();f.ui=o;
+});
+var pbox=document.getElementById('params');
+eSl=mkRow(pbox,'p','Eccentricity e',0,2.5,0.01,0,function(v){st.e=v;st.phase=Math.acos(Math.max(-1,Math.min(1,1-v/1.25)));});
+mkRow(pbox,'p','Depth layers',1,LMAX,1,st.L,function(v){st.L=v;});
+mkRow(pbox,'p','Layer spacing',0.05,1,0.01,st.sp,function(v){st.sp=v;});
+mkRow(pbox,'p','e spread across depth',0,2,0.01,st.spread,function(v){st.spread=v;});
+mkRow(pbox,'p','Distance between cubes',1,40,0.5,st.gap,function(v){st.gap=v;});
+function sweepToggled(){
+  if(fmap.sweep.on){st.phase=Math.acos(Math.max(-1,Math.min(1,1-st.e/1.25)));}
+  eSl.input.disabled=fmap.sweep.on;
+}
+eSl.input.disabled=true;
+
+/* ---- three.js ---- */
+var cv=document.getElementById('cv'),frame=document.getElementById('frame');
+var renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+var scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(40,1,0.1,400);
+var gridMat=new THREE.LineBasicMaterial({transparent:true,opacity:0.5});
+var axisMat=new THREE.LineBasicMaterial({transparent:true,opacity:0.9});
+var frameMat=new THREE.LineBasicMaterial({transparent:true,opacity:0.95});
+var gp=[],i,k;
+for(i=-HALF;i<=HALF;i+=2){if(i===0)continue;gp.push(i,0,-HALF,i,0,HALF,-HALF,0,i,HALF,0,i);}
+var gg=new THREE.BufferGeometry();gg.setAttribute('position',new THREE.Float32BufferAttribute(gp,3));
+var rootA=new THREE.Group(),rootB=new THREE.Group();scene.add(rootA);scene.add(rootB);rootB.scale.x=-1;
+rootA.add(new THREE.LineSegments(gg,gridMat));rootB.add(new THREE.LineSegments(gg,gridMat));
+var ag=new THREE.BufferGeometry();ag.setAttribute('position',new THREE.Float32BufferAttribute([-HALF,0,0,HALF,0,0,0,0,-HALF,0,0,HALF],3));
+rootA.add(new THREE.LineSegments(ag,axisMat));rootB.add(new THREE.LineSegments(ag,axisMat));
+var box=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(HALF*2,1,HALF*2)),frameMat);
+var boxB=new THREE.LineSegments(box.geometry,frameMat);rootA.add(box);rootB.add(boxB);
+var lines=[],lines2=[],mats=[];
+for(k=0;k<LMAX;k++){
+  var g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array((M+1)*3),3));
+  var m=new THREE.LineBasicMaterial();var ln=new THREE.Line(g,m);ln.frustumCulled=false;
+  var ln2=new THREE.Line(g,m);ln2.frustumCulled=false;rootA.add(ln);rootB.add(ln2);lines.push(ln);lines2.push(ln2);mats.push(m);
+}
+function isDark(){var t=document.documentElement.getAttribute('data-theme');return t?t==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;}
+var cA=new THREE.Color(),cB=new THREE.Color();
+function applyTheme(){
+  var d=isDark();
+  gridMat.color.set(d?'#2a3748':'#c3ccd6');axisMat.color.set(d?'#6b7c90':'#6f7c8a');frameMat.color.set(d?'#9fb4cc':'#1d2733');
+  cA.set(d?'#ffa56b':'#e0572b');cB.set(d?'#62c6ff':'#2f5fd0');
+  for(var j=0;j<LMAX;j++){mats[j].color.copy(cA).lerp(cB,j/Math.max(1,st.L-1));}
+  document.getElementById('mode').textContent=d?'Light mode':'Dark mode';
+  var lc=d?'#e6edf4':'#1d2733';pointMat.color.set(lc);drawLabel(labA,lc);drawLabel(labB,lc);
+}
+document.getElementById('mode').addEventListener('click',function(){
+  document.documentElement.setAttribute('data-theme',isDark()?'light':'dark');applyTheme();
+});
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme);
+
+/* ---- point A labels ---- */
+var pointMat=new THREE.PointsMaterial({size:9,sizeAttenuation:false,depthTest:false});
+var pg=new THREE.BufferGeometry();pg.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0],3));
+rootA.add(new THREE.Points(pg,pointMat));rootB.add(new THREE.Points(pg,pointMat));
+function mkLabel(txt){var c=document.createElement('canvas');c.width=c.height=128;var tex=new THREE.CanvasTexture(c);
+  var sp=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:false,transparent:true}));
+  sp.scale.set(3,3,1);sp.renderOrder=10;sp.userData={c:c,tex:tex,txt:txt};scene.add(sp);return sp;}
+function drawLabel(sp,col){var c=sp.userData.c,x=c.getContext('2d');x.clearRect(0,0,128,128);x.fillStyle=col;
+  x.font='italic 600 64px Georgia,serif';x.textAlign='center';x.textBaseline='middle';x.fillText(sp.userData.txt,64,64);sp.userData.tex.needsUpdate=true;}
+var labA=mkLabel('A'),labB=mkLabel('A′');
+/* ---- orbit camera ---- */
+var cam={az:0.7,pol:1.0,r:58};
+function placeCam(H){
+  var ty=H*0.35,s=Math.sin(cam.pol);
+  camera.position.set(cam.r*s*Math.sin(cam.az),ty+cam.r*Math.cos(cam.pol),cam.r*s*Math.cos(cam.az));
+  camera.lookAt(0,ty,0);
+}
+var ptrs={},pinch=0;
+cv.addEventListener('pointerdown',function(e){cv.setPointerCapture(e.pointerId);ptrs[e.pointerId]={x:e.clientX,y:e.clientY};pinch=0;});
+cv.addEventListener('pointerup',function(e){delete ptrs[e.pointerId];pinch=0;});
+cv.addEventListener('pointercancel',function(e){delete ptrs[e.pointerId];pinch=0;});
+cv.addEventListener('pointermove',function(e){
+  var p=ptrs[e.pointerId];if(!p)return;
+  var ids=Object.keys(ptrs);
+  if(ids.length===1){
+    cam.az-=(e.clientX-p.x)*0.007;
+    cam.pol=Math.max(0.05,Math.min(Math.PI/2-0.02,cam.pol-(e.clientY-p.y)*0.007));
+  }else if(ids.length===2){
+    p.x=e.clientX;p.y=e.clientY;
+    var a=ptrs[ids[0]],b=ptrs[ids[1]],d=Math.hypot(a.x-b.x,a.y-b.y);
+    if(pinch)cam.r=Math.max(8,Math.min(90,cam.r*pinch/d));
+    pinch=d;return;
+  }
+  p.x=e.clientX;p.y=e.clientY;
+});
+cv.addEventListener('wheel',function(e){e.preventDefault();cam.r=Math.max(8,Math.min(90,cam.r*Math.exp(e.deltaY*0.001)));},{passive:false});
+function resize(){var w=Math.max(200,frame.clientWidth);renderer.setSize(w,w,false);camera.aspect=1;camera.updateProjectionMatrix();}
+new ResizeObserver(resize).observe(frame);resize();
+
+/* ---- simulation ---- */
+var P=new Float32Array(LMAX*M*2),V=new Float32Array(LMAX*M*2),T=new Float32Array(LMAX*M*2);
+function targets(ek,off){
+  var closed=ek<1&&P0/(1-ek)<=RMAX,a0,span,i,u,th,r;
+  if(closed){a0=0;span=TAU;}
+  else{var c=Math.max(-1,Math.min(1,(P0/RMAX-1)/Math.max(ek,1e-6)));var tm=Math.acos(c);a0=-tm;span=2*tm;}
+  for(i=0;i<M;i++){
+    u=closed?i/M:i/(M-1);th=a0+span*u;r=P0/(1+ek*Math.cos(th));
+    T[off+2*i]=r*Math.cos(th);T[off+2*i+1]=r*Math.sin(th);
+  }
+}
+function layerE(k){return Math.max(0,st.e+st.spread*(k/Math.max(1,st.L-1)));}
+function computeTargets(){for(var k=0;k<LMAX;k++)targets(layerE(k),k*M*2);}
+computeTargets();P.set(T);
+
+function step(dt,t){
+  var f={};forces.forEach(function(x){f[x.id]=x.on?x.val:0;});
+  var ks=f.spring,damp=ks>0?1.6*Math.sqrt(ks):0.4,L=st.L,M2=M*2;
+  for(var k=0;k<LMAX;k++){
+    var off=k*M2;
+    for(var i=0;i<M;i++){
+      var j=off+2*i,x=P[j],z=P[j+1],vx=V[j],vz=V[j+1];
+      var ax=ks*(T[j]-x)-damp*vx,az=ks*(T[j+1]-z)-damp*vz;
+      var r2=x*x+z*z+1,rr=Math.sqrt(r2);
+      if(f.grav>0){var inv=f.grav/(r2*rr);ax-=x*inv;az-=z*inv;}
+      if(f.swirl>0){ax-=z/rr*f.swirl;az+=x/rr*f.swirl;}
+      if(f.turb>0){ax+=f.turb*Math.sin(0.6*z+t*1.1+k*0.4);az+=f.turb*Math.cos(0.6*x-t*0.9+k*0.3);}
+      if(f.couple>0){
+        var sx=0,sz=0,n=0;
+        if(k>0){sx+=P[j-M2];sz+=P[j-M2+1];n++;}
+        if(k<L-1){sx+=P[j+M2];sz+=P[j+M2+1];n++;}
+        if(n){ax+=f.couple*(sx/n-x);az+=f.couple*(sz/n-z);}
+      }
+      vx+=ax*dt;vz+=az*dt;x+=vx*dt;z+=vz*dt;
+      if(x>HALF){x=HALF;vx*=-0.5;}else if(x<-HALF){x=-HALF;vx*=-0.5;}
+      if(z>HALF){z=HALF;vz*=-0.5;}else if(z<-HALF){z=-HALF;vz*=-0.5;}
+      P[j]=x;P[j+1]=z;V[j]=vx;V[j+1]=vz;
+    }
+  }
+}
+
+var last=performance.now(),clock=0,hudT=0;
+function frameLoop(now){
+  var dt=Math.min(0.033,(now-last)/1000);last=now;clock+=dt;
+  if(fmap.sweep.on){
+    st.phase+=dt*fmap.sweep.val*2;
+    st.e=1.25*(1-Math.cos(st.phase));
+    eSl.input.value=st.e;eSl.show();
+  }
+  computeTargets();
+  step(dt/2,clock);step(dt/2,clock);
+  var L=st.L,H=Math.max(0.01,(L-1)*st.sp);
+  for(var k=0;k<LMAX;k++){
+    var ln=lines[k];ln.visible=lines2[k].visible=k<L;if(k>=L)continue;
+    var arr=ln.geometry.attributes.position.array,y=k*st.sp,off=k*M*2;
+    for(var i=0;i<M;i++){arr[3*i]=P[off+2*i];arr[3*i+1]=y;arr[3*i+2]=P[off+2*i+1];}
+    var closed=layerE(k)<1&&P0/(1-layerE(k))<=RMAX,s=closed?0:M-1;
+    arr[3*M]=arr[3*s];arr[3*M+1]=y;arr[3*M+2]=arr[3*s+2];
+    ln.geometry.attributes.position.needsUpdate=true;
+    mats[k].color.copy(cA).lerp(cB,k/Math.max(1,L-1));
+  }
+  box.scale.y=boxB.scale.y=H;box.position.y=boxB.position.y=H/2;
+  var off2=HALF+st.gap/2;rootA.position.x=off2;rootB.position.x=-off2;
+  labA.position.set(off2,1.3,0);labB.position.set(-off2,1.3,0);
+  placeCam(H);renderer.render(scene,camera);
+  hudT+=dt;
+  if(hudT>0.1){
+    hudT=0;
+    document.getElementById('eLab').textContent='e = '+st.e.toFixed(2);
+    var ov=document.getElementById('ov');
+    if(L>1){var s2=0;for(var q=0;q<M;q++){var dx=P[2*q]-P[M*2+2*q],dz=P[2*q+1]-P[M*2+2*q+1];s2+=dx*dx+dz*dz;}
+      ov.textContent='layer overlap ⟨0|1⟩ ≈ '+Math.exp(-s2/M/18).toFixed(3);}
+    else ov.textContent='';
+  }
+  requestAnimationFrame(frameLoop);
+}
+applyTheme();sweepToggled();requestAnimationFrame(frameLoop);
+})();
+</script>
+</body>
+</html>

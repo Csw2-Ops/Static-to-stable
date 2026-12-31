@@ -1,0 +1,180 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Folding dodecahedron</title>
+<meta name="claude:search" content="A 3D simulation of a dodecahedron made of six hinged roof-shaped solids that folds into a cube. Rotate, zoom, pause, scrub the fold, switch dark mode and set surface transparency. Also known as a cube to dodecahedron net.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--bg:#f4f6f8;--fg:#17202b;--line:#c9d1da;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+:root.dark{--bg:#0f1620;--fg:#e6edf5;--line:#2b3848;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;display:flex;flex-direction:column}
+#view{flex:1;min-height:0;touch-action:none;overflow:hidden}
+#bar{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;justify-content:center;padding:12px;border-top:1px solid var(--line)}
+label{display:flex;gap:8px;align-items:center}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:4px;padding:6px 14px;min-width:80px;cursor:pointer}
+input[type=range]{width:120px}
+#state{width:100%;text-align:center;font-variant-numeric:tabular-nums}
+</style>
+<div id="view"></div>
+<div id="bar">
+<div id="state" aria-live="off"></div>
+<button id="pause">Pause</button>
+<label>Fold<input id="fold" type="range" min="-1" max="2" step="0.005"></label>
+<label>Cube transparency<input id="tc" type="range" min="0" max="100" value="0"></label>
+<label>Dodecahedron transparency<input id="td" type="range" min="0" max="100" value="0"></label>
+<label><input id="dark" type="checkbox">Dark mode</label>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $=id=>document.getElementById(id),V=(x,y,z)=>new THREE.Vector3(x,y,z),q=2/(1+Math.sqrt(5));
+const view=$('view'),scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(35,1,.1,200);
+const R=new THREE.WebGLRenderer({antialias:true,alpha:true});R.setPixelRatio(Math.min(devicePixelRatio,2));view.appendChild(R.domElement);
+const ctl=new THREE.OrbitControls(cam,R.domElement);ctl.enablePan=false;ctl.minDistance=5;ctl.maxDistance=50;
+cam.position.set(7,5,17);ctl.update();
+
+// Four colours, three faces each, no two neighbours alike
+const P=1/q,N=[];
+for(const a of[-1,1])for(const b of[-1,1])N.push(V(0,a,b*P),V(a,b*P,0),V(b*P,0,a));
+N.forEach(n=>n.normalize());
+const col=[],used=[0,0,0,0];
+(function paint(i){if(i==12)return true;for(let c=0;c<4;c++){
+ if(used[c]<3&&!col.some((d,j)=>j<i&&d==c&&N[i].dot(N[j])>.4)){col[i]=c;used[c]++;if(paint(i+1))return true;used[c]--;col[i]=-1}}return false})(0);
+const mat=c=>new THREE.MeshLambertMaterial({color:c,side:THREE.DoubleSide,transparent:true});
+const cubeMat=mat(0x9aa0a8),pent=[0xe5232b,0x1f45e0,0xf4d414,0x1fb84a].map(mat);
+const edgeMat=new THREE.LineBasicMaterial({color:0x17202b});
+
+const foldMat=new THREE.LineBasicMaterial({color:0x17202b,transparent:true});
+const line=(pts,m)=>new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),m);
+function mesh(pts,m){const v=[];for(let i=1;i<pts.length-1;i++)v.push(pts[0],pts[i],pts[i+1]);
+ const geo=new THREE.BufferGeometry().setFromPoints(v);geo.computeVertexNormals();return new THREE.Mesh(geo,m)}
+const skins=[],bases=[];
+const X=V(1,0,0),Y=V(0,1,0),Z=V(0,0,1),parts={},corners=[];
+// name: outward normal, ridge direction, parent face
+[['F',Z,X,null],['U',Y,Z,'F'],['D',V(0,-1,0),Z,'F'],['R',X,Y,'F'],['L',V(-1,0,0),Y,'F'],['B',V(0,0,-1),X,'U']].forEach(([k,n,r,p])=>{
+ const o=new THREE.Vector3().crossVectors(n,r),at=(a,b)=>n.clone().addScaledVector(r,a).addScaledVector(o,b);
+ const b=[at(-1,-1),at(1,-1),at(1,1),at(-1,1)],t=[-1,1].map(s=>n.clone().multiplyScalar(1+q).addScaledVector(r,s*q));
+ const g=new THREE.Group();g.matrixAutoUpdate=false;scene.add(g);
+ parts[k]={g,n,p};corners.push([g,[...b,...t]]);
+ const base=mesh(b,cubeMat),skin=new THREE.Group();bases.push(base);skins.push(skin);g.add(base,skin,line([...b,b[0]],foldMat));
+ for(const f of[[b[0],b[1],t[1],t[0]],[b[2],b[3],t[0],t[1]],[b[1],b[2],t[1]],[b[3],b[0],t[0]]]){
+  const m=new THREE.Vector3().subVectors(f[1],f[0]).cross(new THREE.Vector3().subVectors(f[2],f[0])).normalize();
+  if(m.dot(f[0].clone().sub(n))<0)m.negate();
+  let best=0;N.forEach((d,i)=>{if(d.dot(m)>N[best].dot(m))best=i});
+  skin.add(mesh(f,pent[col[best]]),line([...f.slice(1),f[0]],edgeMat),line([f[0],f[1]],foldMat));
+ }
+});
+scene.add(new THREE.HemisphereLight(0xffffff,0x777788,.85));
+const sun=new THREE.DirectionalLight(0xffffff,.35);cam.add(sun);sun.position.set(2,3,4);scene.add(cam);
+
+const TREE=[[-1, 855, 441], [0, 629, 367], [0, 1081, 367], [1, 489, 174], [1, 769, 174], [1, 628, 605], [2, 1308, 441], [3, 349, 367], [6, 1308, 203], [6, 1168, 634], [6, 1447, 634], [7, 209, 174]],RED=[[68, 220], [1447, 487]],BLACK=[[68, 220], [209, 322], [489, 322], [769, 322], [941, 322], [1221, 322], [1394, 322], [1447, 487]];
+
+function buildNet(THREE){
+ const V=(x,y,z)=>new THREE.Vector3(x,y,z),P=(1+Math.sqrt(5))/2,q=1/P,E=2*q,k=E/173.2,pts=[];
+ for(const a of[-1,1]){for(const b of[-1,1]){for(const c of[-1,1])pts.push(V(a,b,c));pts.push(V(0,a*P,b*q),V(a*q,0,b*P),V(a*P,b*q,0))}}
+ const faces=[];
+ for(const a of[-1,1])for(const b of[-1,1])for(const n of[V(0,a,b*P),V(a,b*P,0),V(b*P,0,a)]){n.normalize();
+  const m=Math.max(...pts.map(p=>p.dot(n))),v=pts.filter(p=>p.dot(n)>m-1e-6),c=v.reduce((s,p)=>s.add(p),V(0,0,0)).divideScalar(5);
+  const u=v[0].clone().sub(c).normalize(),w=n.clone().cross(u),ang=p=>Math.atan2(p.clone().sub(c).dot(w),p.clone().sub(c).dot(u));
+  v.sort((s,t)=>ang(s)-ang(t));faces.push({n,c,v})}
+ // root face: the one tipped toward the viewer; its lower corner points down, as in the figure
+ const root=faces.reduce((s,f)=>f.n.z>s.n.z?f:s),down=root.v[0].clone().sub(root.c).normalize();
+ const up=down.clone().negate(),right=up.clone().cross(root.n);
+ const to3=([x,y])=>root.c.clone().addScaledVector(right,(x-855)*k).addScaledVector(up,-(y-441)*k);
+ const hinge=(f,p,u)=>{const s=f.v.filter(a=>p.v.some(b=>a.distanceTo(b)<1e-6)),h=s[0];
+  const ax=f.n.clone().cross(p.n).normalize();
+  return new THREE.Matrix4().makeTranslation(h.x,h.y,h.z)
+   .multiply(new THREE.Matrix4().makeRotationAxis(ax,u*Math.acos(f.n.dot(p.n))))
+   .multiply(new THREE.Matrix4().makeTranslation(-h.x,-h.y,-h.z))};
+ const net=[{f:root,p:-1,flat:new THREE.Matrix4()}];
+ for(let i=1;i<TREE.length;i++){const[p,x,y]=TREE[i],par=net[p],target=to3([x,y]);let best,d=1e9;
+  for(const f of faces){if(net.some(o=>o.f===f)||f.v.filter(a=>par.f.v.some(b=>a.distanceTo(b)<1e-6)).length!=2)continue;
+   const flat=par.flat.clone().multiply(hinge(f,par.f,1)),e=f.c.clone().applyMatrix4(flat).distanceTo(target);
+   if(e<d){d=e;best={f,p,flat}}}
+  best.err=d;net.push(best)}
+ net.forEach(o=>o.pts=o.f.v.map(v=>v.clone().applyMatrix4(o.flat)));
+ const all=net.flatMap(o=>o.pts),snap=a=>{const t=to3(a);return all.reduce((s,p)=>p.distanceTo(t)<s.distanceTo(t)?p:s)};
+ // cut a path into the pieces lying on each pentagon, expressed on the closed solid
+ const clip=path=>{const out=[];const w=path.map(snap);
+  for(let s=0;s+1<w.length;s++)net.forEach((o,i)=>{let lo=0,hi=1;const A=w[s],D=w[s+1].clone().sub(A),c=o.f.c.clone().applyMatrix4(o.flat);
+   for(let j=0;j<5;j++){const a=o.pts[j],m=o.pts[(j+1)%5].clone().sub(a).cross(root.n).normalize();if(m.dot(c.clone().sub(a))>0)m.negate();
+    const den=m.dot(D),dist=m.dot(a.clone().sub(A))+1e-5;
+    if(Math.abs(den)<1e-9){if(dist<0)hi=-1}else if(den>0)hi=Math.min(hi,dist/den);else lo=Math.max(lo,dist/den)}
+   if(hi-lo>1e-3){const inv=o.flat.clone().invert(),at=t=>A.clone().addScaledVector(D,t).applyMatrix4(inv);
+    out.push({i,s,lo,hi,a:at(lo),b:at(hi)})}});
+  return{pieces:out,way:w}};
+ return{V,pts,faces,net,root,up,right,hinge,clip,E}
+}
+
+const B=buildNet(THREE),netGroup=new THREE.Group();
+const faceG=B.net.map(o=>{const g=new THREE.Group();g.matrixAutoUpdate=false;netGroup.add(g);
+ let best=0;N.forEach((d,i)=>{if(d.dot(o.f.n)>N[best].dot(o.f.n))best=i});
+ g.add(mesh(o.f.v,pent[col[best]]),line([...o.f.v,o.f.v[0]],edgeMat));return g});
+const pathG=[];
+function draw(path,color,r,lift){
+ const m=new THREE.MeshBasicMaterial({color}),{pieces}=B.clip(path);
+ const add=(i,geo,pos,quat)=>{const h=new THREE.Mesh(geo,m);h.position.copy(pos);if(quat)h.quaternion.copy(quat);faceG[i].add(h);pathG.push(h)};
+ pieces.forEach(p=>{const n=B.net[p.i].f.n,a=p.a.clone().addScaledVector(n,lift),d=p.b.clone().sub(p.a);
+  add(p.i,new THREE.CylinderGeometry(r,r,d.length(),8),a.clone().addScaledVector(d,.5),new THREE.Quaternion().setFromUnitVectors(V(0,1,0),d.clone().normalize()));
+  for(const t of[a,a.clone().add(d)])add(p.i,new THREE.SphereGeometry(r,8,6),t)});
+ pieces.sort((a,b)=>a.s-b.s||a.lo-b.lo);
+ const A=pieces[0],Z=pieces[pieces.length-1];
+ add(A.i,new THREE.SphereGeometry(.09,16,12),A.a);add(Z.i,new THREE.SphereGeometry(.09,16,12),Z.b);
+}
+draw(BLACK,0x000000,.035,.02);draw(RED,0xff0000,.035,.045);
+const face=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(B.right,B.up,B.root.n).transpose());
+const bright=pent.map(m=>m.color.clone()),pale=new THREE.Color(0xe4e8ec);
+let cubeAlpha=1;
+function pose(f){
+ for(const k in parts){const{g,n,p}=parts[k];if(!p)continue;
+  const par=parts[p],h=n.clone().add(par.n),ax=new THREE.Vector3().crossVectors(n,par.n);
+  g.matrix.copy(par.g.matrix)
+   .multiply(new THREE.Matrix4().makeTranslation(h.x,h.y,h.z))
+   .multiply(new THREE.Matrix4().makeRotationAxis(ax,(1-f)*Math.PI/2))
+   .multiply(new THREE.Matrix4().makeTranslation(-h.x,-h.y,-h.z));
+ }
+}
+// Re-centre by wrapping every part in one holder
+const holder=new THREE.Group();scene.add(holder);Object.values(parts).forEach(o=>holder.add(o.g));holder.add(netGroup);
+function apply(g){
+ const f=Math.min(g,1),u=Math.max(g-1,0),open=u>1e-4;
+ pose(f);
+ const M=[];B.net.forEach((o,i)=>{M[i]=o.p<0?new THREE.Matrix4():M[o.p].clone().multiply(B.hinge(o.f,B.net[o.p].f,u));faceG[i].matrix.copy(M[i])});
+ netGroup.visible=open;skins.forEach(k=>k.visible=!open);
+ cubeMat.opacity=cubeAlpha*Math.max(0,1-u*5);bases.forEach(k=>k.visible=cubeMat.opacity>0);
+ foldMat.opacity=Math.max(0,Math.min(1,(1-f)/.06));foldMat.visible=foldMat.opacity>0;
+ pent.forEach((m,i)=>m.color.copy(bright[i]).lerp(pale,Math.min(1,u*2.5)));
+ holder.quaternion.identity().slerp(face,u*u*(3-2*u));
+ const box=new THREE.Box3();
+ if(open)B.net.forEach((o,i)=>o.f.v.forEach(v=>box.expandByPoint(v.clone().applyMatrix4(M[i]))));
+ else corners.forEach(([p,c])=>c.forEach(v=>box.expandByPoint(v.clone().applyMatrix4(p.matrix))));
+ // rotate the corners before boxing, so the centre stays right while the net turns to face front
+ holder.position.copy(box.getCenter(new THREE.Vector3()).applyQuaternion(holder.quaternion).negate());
+ $('fold').value=g;
+ $('state').textContent=g<-.995?'Cube (roofs folded in)':g>1.995?'Flat pentagon net: red and black paths':open?'Unfolding the pentagons':f>.995?'Dodecahedron':Math.abs(f)<.01?'Flat cross net':`Folding, hinge angle ${Math.round(f*90)}°`;
+}
+// timeline: [seconds, from, to]
+const T=[[1.5,-1,-1],[2.5,-1,0],[.8,0,0],[2.5,0,1],[2,1,1],[4,1,2],[5,2,2],[4,2,1],[2,1,1],[2.5,1,0],[.8,0,0],[2.5,0,-1]],total=T.reduce((s,a)=>s+a[0],0);
+let time=0,last=0,paused=false;
+function fAt(t){for(const[d,a,b]of T){if(t<d){const u=t/d;return a+(b-a)*u*u*(3-2*u)}t-=d}return -1}
+function setPaused(v){paused=v;$('pause').textContent=v?'Play':'Pause'}
+$('pause').onclick=()=>{
+ if(paused){ // resume from the current fold position
+  const f=+$('fold').value;let best=0,e=9;for(let t=0;t<total;t+=.02){const d=Math.abs(fAt(t)-f)+Math.abs(t-time)*1e-5;if(d<e){e=d;best=t}}time=best}
+ setPaused(!paused)};
+$('fold').oninput=e=>{setPaused(true);apply(+e.target.value)};
+$('tc').addEventListener('input',()=>setTimeout(()=>apply(+$('fold').value)));
+const fade=(m,v)=>{m.opacity=1-v/100*.92;if(m==cubeMat)cubeAlpha=m.opacity;m.depthWrite=v==0};
+$('tc').oninput=e=>fade(cubeMat,+e.target.value);
+$('td').oninput=e=>pent.forEach(m=>fade(m,+e.target.value));
+function theme(d){document.documentElement.classList.toggle('dark',d);$('dark').checked=d;[edgeMat,foldMat].forEach(m=>m.color.set(d?0xe6edf5:0x17202b))}
+theme(document.documentElement.dataset.theme?document.documentElement.dataset.theme=='dark':matchMedia('(prefers-color-scheme: dark)').matches);
+$('dark').onchange=e=>theme(e.target.checked);
+new ResizeObserver(()=>{const w=view.clientWidth,h=view.clientHeight;R.setSize(w,h);cam.aspect=w/h;
+ cam.zoom=Math.min(1,cam.aspect/.95);cam.updateProjectionMatrix()}).observe(view);
+apply(-1);
+R.setAnimationLoop(now=>{const dt=Math.min((now-last)/1000,.1);last=now;
+ if(!paused){time=(time+dt)%total;apply(fAt(time))}
+ R.render(scene,cam)});
+</script>
+
+</body></html>

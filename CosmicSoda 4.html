@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fizz Field – glass, tube and surface</title>
+<style>
+  :root{--bg:#dfe2e6;--fg:#1d2228;--mut:#5b6572;--panel:rgba(236,238,241,.55);--bd:#9aa1ab;
+        --btn:rgba(210,214,219,.8);--btnh:#c3c8ce;--acc:#555}
+  body.dark{--bg:#0c0e11;--fg:#d8dce2;--mut:#8a93a0;--panel:rgba(16,19,24,.5);--bd:#303743;
+        --btn:rgba(27,34,45,.8);--btnh:#27303d;--acc:#aaa}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  canvas{display:block;position:absolute}
+  #c{inset:0;cursor:grab;z-index:0}
+  #c.drag{cursor:grabbing}
+  #side{left:22px;top:0;z-index:1}
+  #panel{position:absolute;top:12px;left:12px;width:290px;box-sizing:border-box;max-height:calc(100vh - 24px);
+    overflow:auto;padding:12px 16px;background:var(--panel);backdrop-filter:blur(2px);
+    border:1px solid var(--bd);border-radius:10px;font-size:13px;z-index:2}
+  #panel h1{font-size:13px;margin:0 0 10px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
+  .btns{display:flex;gap:6px;margin-bottom:12px}
+  button{flex:1;padding:6px 4px;background:var(--btn);color:var(--fg);border:1px solid var(--bd);
+    border-radius:6px;cursor:pointer;font-size:12px}
+  button:hover{background:var(--btnh)}
+  .row{margin-bottom:12px}
+  .row label{display:flex;justify-content:space-between;margin-bottom:4px}
+  .row label b{font-weight:600}
+  input[type=range]{width:100%;accent-color:var(--acc)}
+  .hint{font-size:11px;color:var(--mut);line-height:1.4}
+  #clear{width:100%;margin-top:8px}
+  #stats{font-size:11px;color:var(--mut);margin-top:8px;line-height:1.5}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="side"></canvas>
+
+<div id="panel">
+  <h1>Fizz Field</h1>
+  <div class="btns">
+    <button id="pause">Pause</button>
+    <button id="dark">Dark mode</button>
+    <button id="surf">Surface: on</button>
+  </div>
+  <div class="row">
+    <label>Circle diameter <b id="diaV"></b></label>
+    <input id="dia" type="range" min="120" max="700" step="1" value="360">
+  </div>
+  <div class="row">
+    <label>Fizz rate <b id="fizzV"></b></label>
+    <input id="fizz" type="range" min="0" max="100" step="1" value="35">
+    <div class="hint">0 = flat water → 100 = heavily shaken bottle</div>
+  </div>
+  <div class="row">
+    <label>Soda density <b id="densV"></b></label>
+    <input id="dens" type="range" min="0" max="50" step="1" value="0">
+    <div class="hint">Higher: thicker drag, slower rise, stronger film, damped ripples, darker tone</div>
+  </div>
+  <div class="row">
+    <label>Burst power <b id="powV"></b></label>
+    <input id="pow" type="range" min="0" max="300" step="5" value="100">
+    <div class="hint">Scales ripple strength and how much rain a burst throws</div>
+  </div>
+  <div class="hint">Wheel: zoom · drag: pan · double-click: reset view · Space: pause</div>
+  <button id="clear">Clear floating shapes &amp; rings</button>
+  <div id="stats"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/planck-js@0.3.31/dist/planck.min.js"></script>
+<script>
+(() => {
+  const pl = planck, Vec2 = pl.Vec2;
+  const PPM = 20, STEP = 1 / 60, TAU = Math.PI * 2;
+  const MAX = 700, FREE_MAX = 3000, DROP_MAX = 300, WALL_MAX = 600;
+
+  /* ---------- tunables ---------- */
+  const P_SQUARE = 0.30, P_TRIANGLE = 0.30, P_DEEP_BURST = 0.28, MATURE_K = 4.5;
+  const FREED_KEEP_MATURING = false, EMITTERS = 48;
+  const N = 192, NN = N * N, WAVE_C2 = 0.2, WAVE_STEPS = 3, DOME_AMP = 0.30, SHADE = 0.9;
+  const GRAV = 520, LX = -0.6, LY = -0.8;
+  const MEN_B = 0.02;          // meniscus: outward pull on bubbles sitting on the surface
+  const MEN_F = 22;            // meniscus: outward pull on floating shapes (px/s²)
+  const FLOAT_GAIN = 160;      // how strongly floating shapes slide with the ripples
+  const OUT_SLOW = 0.03;       // droplets that leave the glass move at this fraction of speed
+  const DEPTH_K = 9;           // glass-wall perspective: radius at depth d = R / (1 + DEPTH_K·d)
+  const WALL_EM = 18;          // visual-only wall emitters
+  const SIDE_L = 22, SIDE_W = 270, PANEL_R = 302;
+
+  /* ---------- themes (greyscale only) ---------- */
+  const THEMES = {
+    light: { bg: '#dfe2e6', sideBg: '#cfd3d8', liq: [[240,240,240],[205,205,205],[150,150,150]],
+             deep: [[62,62,62],[120,120,120],[196,196,196]], ink: '0,0,0', bub: '70,70,70', shade: '25,25,25',
+             axes: 'rgba(0,0,0,.35)', axT: 'rgba(0,0,0,.6)', rim: 'rgba(50,50,50,.85)', rim2: 'rgba(0,0,0,.18)' },
+    dark:  { bg: '#0c0e11', sideBg: '#090b0d', liq: [[96,96,96],[56,56,56],[26,26,26]],
+             deep: [[6,6,6],[24,24,24],[66,66,66]], ink: '238,238,238', bub: '255,255,255', shade: '0,0,0',
+             axes: 'rgba(255,255,255,.35)', axT: 'rgba(255,255,255,.55)', rim: 'rgba(225,225,225,.8)', rim2: 'rgba(255,255,255,.14)' }
+  };
+  let TH = THEMES.light, dark = false, shR = 25, shG = 25, shB = 25;
+  const rgbS = (c, f, a) => a === undefined ? `rgb(${c[0]*f|0},${c[1]*f|0},${c[2]*f|0})` : `rgba(${c[0]*f|0},${c[1]*f|0},${c[2]*f|0},${a})`;
+
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const sc = document.getElementById('side'), sctx = sc.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const diaEl = $('dia'), fizzEl = $('fizz'), densEl = $('dens'), powEl = $('pow');
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  let W, H, DPR, VX, VY;
+  let R = 180, cs = 1;
+  const world = new pl.World({ gravity: Vec2(0, 0) });
+  let wall = null, bubbles = [], pops = [], frees = [], drops = [], events = [], wallB = [];
+  let acc = 0, burstT = 0, last = performance.now(), fps = 60, simT = 0;
+  let paused = false, surfOn = true, surfT = 1;
+  let P = {};
+
+  const mat = t => (Math.exp(MATURE_K * t) - 1) / (Math.exp(MATURE_K) - 1);
+
+  function applyTheme() {
+    TH = dark ? THEMES.dark : THEMES.light;
+    document.body.classList.toggle('dark', dark);
+    const s = TH.shade.split(',').map(Number); shR = s[0]; shG = s[1]; shB = s[2];
+    $('dark').textContent = dark ? 'Light mode' : 'Dark mode';
+  }
+
+  /* ---------- camera (world px, origin = circle center) ---------- */
+  const cam = { x: 0, y: 0, z: 1, tx: 0, ty: 0, tz: 1 };
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const rect = cv.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const wx = (mx - VX) / cam.tz + cam.tx, wy = (my - VY) / cam.tz + cam.ty;
+    cam.tz = clamp(cam.tz * Math.exp(-e.deltaY * 0.0015), 0.4, 8);
+    cam.tx = wx - (mx - VX) / cam.tz; cam.ty = wy - (my - VY) / cam.tz;
+  }, { passive: false });
+  let dragging = false, lx = 0, ly = 0;
+  cv.addEventListener('mousedown', e => { dragging = true; lx = e.clientX; ly = e.clientY; cv.classList.add('drag'); });
+  addEventListener('mouseup', () => { dragging = false; cv.classList.remove('drag'); });
+  addEventListener('mousemove', e => {
+    if (!dragging) return;
+    cam.x -= (e.clientX - lx) / cam.z; cam.y -= (e.clientY - ly) / cam.z;
+    cam.tx = cam.x; cam.ty = cam.y; lx = e.clientX; ly = e.clientY;
+  });
+  cv.addEventListener('dblclick', () => { cam.tx = 0; cam.ty = 0; cam.tz = 1; });
+
+  /* ---------- surface height-field ---------- */
+  const hh = new Float32Array(NN), vv = new Float32Array(NN), dome = new Float32Array(NN);
+  const rim = new Float32Array(NN), mask = new Uint8Array(NN);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const dx = i + 0.5 - N / 2, dy = j + 0.5 - N / 2, dist = Math.hypot(dx, dy), idx = j * N + i;
+    if (dist <= N / 2 - 1.5) { mask[idx] = 1; rim[idx] = 1.4 * Math.exp(-((N / 2 - 1.5) - dist) / 3.5); }  // meniscus curve at the wall
+  }
+  const off = document.createElement('canvas'); off.width = off.height = N;
+  const octx = off.getContext('2d'), img = octx.createImageData(N, N);
+
+  function kick(x, y, amp, sigPx) {
+    const gi = (x + R) / cs, gj = (y + R) / cs, sg = Math.max(1.1, sigPx / cs);
+    const rad = Math.ceil(sg * 2.6), inv = 1 / (2 * sg * sg);
+    const i0 = Math.max(1, Math.floor(gi - rad)), i1 = Math.min(N - 2, Math.ceil(gi + rad));
+    const j0 = Math.max(1, Math.floor(gj - rad)), j1 = Math.min(N - 2, Math.ceil(gj + rad));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const idx = j * N + i; if (!mask[idx]) continue;
+      const dx = i + 0.5 - gi, dy = j + 0.5 - gj;
+      vv[idx] = clamp(vv[idx] + amp * Math.exp(-(dx * dx + dy * dy) * inv), -8, 8);
+    }
+  }
+
+  function stepWaves() {
+    const damp = 0.9975 - (P.d - 1) * 0.01;
+    for (let s = 0; s < WAVE_STEPS; s++) {
+      for (let j = 1; j < N - 1; j++) {
+        let idx = j * N + 1;
+        for (let i = 1; i < N - 1; i++, idx++) {
+          if (!mask[idx]) continue;
+          const c = hh[idx];
+          const l = mask[idx - 1] ? hh[idx - 1] : c, r = mask[idx + 1] ? hh[idx + 1] : c;
+          const u = mask[idx - N] ? hh[idx - N] : c, d = mask[idx + N] ? hh[idx + N] : c;
+          vv[idx] = (vv[idx] + WAVE_C2 * (l + r + u + d - 4 * c) - 0.0012 * c) * damp;
+        }
+      }
+      for (let idx = 0; idx < NN; idx++) if (mask[idx]) hh[idx] += vv[idx];
+    }
+  }
+
+  function addDome(x, y, rpx, amp) {
+    const rc = rpx / cs, gi = (x + R) / cs, gj = (y + R) / cs, ext = rc * 1.7;
+    const i0 = Math.max(1, Math.floor(gi - ext)), i1 = Math.min(N - 2, Math.ceil(gi + ext));
+    const j0 = Math.max(1, Math.floor(gj - ext)), j1 = Math.min(N - 2, Math.ceil(gj + ext));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const idx = j * N + i; if (!mask[idx]) continue;
+      const dx = i + 0.5 - gi, dy = j + 0.5 - gj, d = Math.sqrt(dx * dx + dy * dy) / rc;
+      if (d < 1) { const q = 1 - d * d; dome[idx] += amp * rc * q * q; }
+      else if (d < 1.7) { const k = d - 1.25; dome[idx] -= 0.10 * amp * rc * Math.exp(-k * k / 0.05); }
+    }
+  }
+
+  function computeDome() {
+    dome.set(rim);                                             // static meniscus + bubble domes on top
+    for (const b of bubbles) {
+      const t = Math.min(1, b.age / b.rise);
+      if (t < 0.7) continue;
+      const u = t < 1 ? (t - 0.7) / 0.3 : 1, s = u * u * (3 - 2 * u);
+      const T = b.age >= b.rise ? Math.max(0, 1 - (b.age - b.rise) / b.life) : 1;
+      const e = 1 - (1 - t) * (1 - t), p = b.body.getPosition();
+      addDome(p.x * PPM, -p.y * PPM, b.size * PPM * (0.3 + 0.7 * e), DOME_AMP * s * (0.35 + 0.65 * Math.sqrt(T)));
+    }
+  }
+
+  function renderSurface() {
+    const d = img.data;
+    for (let j = 1; j < N - 1; j++) {
+      for (let i = 1; i < N - 1; i++) {
+        const idx = j * N + i, o = idx * 4;
+        if (!mask[idx]) { d[o + 3] = 0; continue; }
+        const gx = (hh[idx + 1] + dome[idx + 1]) - (hh[idx - 1] + dome[idx - 1]);
+        const gy = (hh[idx + N] + dome[idx + N]) - (hh[idx - N] + dome[idx - N]);
+        const s = -(gx * LX + gy * LY) * SHADE, steep = Math.min(1, Math.hypot(gx, gy) * 0.6);
+        if (s >= 0) { d[o] = 255; d[o + 1] = 255; d[o + 2] = 255; d[o + 3] = Math.min(160, s * 120 + steep * 18); }
+        else { d[o] = shR; d[o + 1] = shG; d[o + 2] = shB; d[o + 3] = Math.min(130, -s * 100); }
+      }
+    }
+    octx.putImageData(img, 0, 0);
+  }
+
+  /* ---------- emitters (real bubbles) ---------- */
+  function randDisc() {
+    const a = Math.random() * TAU, f = Math.sqrt(Math.random()) * 0.92;
+    return [Math.cos(a) * f, Math.sin(a) * f];
+  }
+  const emitters = [];
+  for (let i = 0; i < EMITTERS; i++) {
+    const p = randDisc();
+    emitters.push({ fx: p[0], fy: p[1], state: 'idle', timer: Math.random() * 3, left: 0, k: 0, tau: 0.08, relocT: -1 });
+  }
+
+  /* ---------- visual-only glass-wall layer ---------- */
+  const wEm = [];
+  for (let i = 0; i < WALL_EM; i++) wEm.push({ ang: Math.random() * TAU, d0: 0.25 + Math.random() * 0.75, state: 'idle',
+    timer: Math.random() * 3, left: 0, tau: 0.12, relocT: -1 });
+  const swirls = [];
+  for (let i = 0; i < 44; i++) swirls.push({ dd: Math.pow(Math.random(), 1.3), a: Math.random() * TAU, span: 0.3 + Math.random() * 1.4,
+    w: (Math.random() - 0.5) * 1.2, al: 0.08 + Math.random() * 0.14 });
+
+  function updateWall(dt) {
+    const u = P.u;
+    if (u > 0.005) {
+      const n = Math.min(WALL_EM, 3 + Math.floor(15 * u));
+      for (let i = 0; i < n; i++) {
+        const e = wEm[i];
+        if (e.relocT >= 0) {
+          e.relocT -= dt;
+          if (e.relocT < 0) { e.ang = Math.random() * TAU; e.d0 = 0.25 + Math.random() * 0.75; e.relocT = -1; }
+        }
+        e.timer -= dt;
+        if (e.state === 'idle') {
+          if (e.timer <= 0) { e.state = 'burst'; e.left = 3 + ((Math.random() * 7) | 0); e.tau = 0.08 + Math.random() * 0.12; e.timer = 0; }
+        } else {
+          while (e.timer <= 0 && e.left > 0) {
+            if (wallB.length < WALL_MAX) wallB.push({ ang: e.ang + (Math.random() - 0.5) * 0.05, d: e.d0,
+              v: 0.22 + Math.random() * 0.2, sz: 1.4 + Math.random() * 2.6, ph: Math.random() * TAU });
+            e.left--; e.timer += e.tau * (0.7 + 0.6 * Math.random());
+          }
+          if (e.left <= 0) {
+            e.state = 'idle';
+            const idle = (0.6 + Math.random() * 2.5) / (0.25 + u * 1.5);
+            e.timer = idle; e.relocT = idle * (0.1 + 0.8 * Math.random());
+          }
+        }
+      }
+    }
+    for (let i = wallB.length - 1; i >= 0; i--) {                // rise and accelerate toward the surface
+      const b = wallB[i];
+      b.d -= dt * b.v * (1 + (1 - b.d) * 3);
+      b.ang += Math.sin(b.ph + b.d * 9) * dt * 0.02;
+      if (b.d <= 0) { wallB[i] = wallB[wallB.length - 1]; wallB.pop(); }
+    }
+  }
+
+  /* ---------- controls ---------- */
+  function readParams() {
+    const u = fizzEl.value / 100, d = 1 + densEl.value / 100;
+    P = {
+      u, d, power: powEl.value / 100,
+      rate: u < 0.005 ? 0 : 3 + 450 * u * u,
+      surf: (u === 0 ? 0.3 : 2.8 - 2.45 * Math.sqrt(u)) * (1 + (d - 1) * 3),
+      damp: 0.8 + (d - 1) * 10
+    };
+    $('diaV').textContent = Math.round(R * 2) + ' px';
+    const f = +fizzEl.value;
+    $('fizzV').textContent = f + ' · ' + (f === 0 ? 'flat water' : f < 15 ? 'still' : f < 40 ? 'gentle' :
+      f < 70 ? 'lively' : f < 90 ? 'vigorous' : 'shaken bottle');
+    $('densV').textContent = d.toFixed(2);
+    $('powV').textContent = Math.round(P.power * 100) + '%';
+  }
+
+  /* ---------- Box2D world ---------- */
+  function buildWall() {
+    if (wall) world.destroyBody(wall);
+    wall = world.createBody();
+    const n = 72, r = R / PPM, v = [];
+    for (let i = 0; i < n; i++) { const a = i / n * TAU; v.push(Vec2(Math.cos(a) * r, Math.sin(a) * r)); }
+    wall.createFixture(pl.Chain(v, true), { friction: 0.1, restitution: 0.3 });
+  }
+
+  function setDiameter(dPx) {
+    const newR = dPx / 2;
+    if (wall) {
+      const k = newR / R;
+      for (const b of bubbles) { const p = b.body.getPosition(); b.body.setPosition(Vec2(p.x * k, p.y * k)); }
+      for (const f of frees) { f.x *= k; f.y *= k; }
+      drops.length = 0; pops.length = 0; events.length = 0;
+    }
+    R = newR; cs = 2 * R / N;
+    buildWall();
+  }
+
+  function pickKind() {
+    const r = Math.random();
+    return r < P_SQUARE ? 1 : r < P_SQUARE + P_TRIANGLE ? 2 : 0;
+  }
+
+  function spawn(x, y, speed) {
+    if (bubbles.length >= MAX) return;
+    const size = (0.18 + Math.pow(Math.random(), 2.2) * 0.62) * (1 - (P.d - 1) * 0.5);
+    const body = world.createDynamicBody({ position: Vec2(x, y), linearDamping: P.damp, angularDamping: 0.6 });
+    const fx = body.createFixture(pl.Circle(size * 0.3), { density: 1, friction: 0.05, restitution: 0.35 });
+    const a = Math.random() * TAU;
+    body.setLinearVelocity(Vec2(Math.cos(a) * speed, Math.sin(a) * speed));
+    const rise = (0.7 + Math.random() * 0.8) * (1 + (P.d - 1) * 4);
+    const life = P.surf * (0.6 + Math.random() * 0.8);
+    const deep = Math.random() < P_DEEP_BURST;
+    bubbles.push({
+      body, fx, size, age: 0, rise, life, kind: pickKind(), rel: 0.5 + Math.random() * 0.2,
+      burstAt: deep ? rise * (0.10 + 0.88 * Math.random()) : rise + life,
+      arr: false, broke: false, punc: false
+    });
+  }
+
+  function emitFrom(e) {
+    const Rm = R / PPM;
+    let x = e.fx * Rm + (Math.random() - 0.5) * 0.6, y = e.fy * Rm + (Math.random() - 0.5) * 0.6;
+    const m = Math.hypot(x, y), lim = Rm - 0.6;
+    if (m > lim) { x *= lim / m; y *= lim / m; }
+    spawn(x, y, 0.2 + 2.2 * P.u);
+  }
+
+  function updateEmitters(dt) {
+    if (!P.rate) return;
+    const n = Math.min(EMITTERS, 4 + Math.floor(44 * P.u)), avg = P.rate / n;
+    for (let i = 0; i < n; i++) {
+      const e = emitters[i];
+      if (e.relocT >= 0) {
+        e.relocT -= dt;
+        if (e.relocT < 0) { const p = randDisc(); e.fx = p[0]; e.fy = p[1]; e.relocT = -1; }
+      }
+      e.timer -= dt;
+      if (e.state === 'idle') {
+        if (e.timer <= 0) {
+          e.state = 'burst';
+          e.k = e.left = 4 + ((Math.random() * 11) | 0);
+          e.tau = Math.min(0.05 + Math.random() * 0.07, 0.6 / avg);
+          e.timer = 0;
+        }
+      } else {
+        while (e.timer <= 0 && e.left > 0) { emitFrom(e); e.left--; e.timer += e.tau * (0.7 + 0.6 * Math.random()); }
+        if (e.left <= 0) {
+          e.state = 'idle';
+          const idle = Math.max(0.05, (e.k / avg - e.k * e.tau) * (0.6 + 0.8 * Math.random()));
+          e.timer = idle; e.relocT = idle * (0.1 + 0.8 * Math.random());
+        }
+      }
+    }
+  }
+
+  function geyser() {
+    const Rm = R / PPM, a = Math.random() * TAU, f = Math.sqrt(Math.random()) * 0.75;
+    const cx = Math.cos(a) * f * Rm, cy = Math.sin(a) * f * Rm, n = 12 + Math.floor(Math.random() * 20);
+    for (let i = 0; i < n; i++) spawn(cx + (Math.random() - 0.5), cy + (Math.random() - 0.5), 3 + Math.random() * 5);
+  }
+
+  /* ---------- arrival, tension, bursts, rain ---------- */
+  function arrival(b, p, rM) {
+    kick(p.x * PPM, -p.y * PPM, 0.9 * b.size, rM * PPM * 0.8);
+    const pBreak = clamp(0.18 + b.size * 0.2 - (P.d - 1) * 0.6, 0.03, 0.5);
+    if (Math.random() < pBreak) { b.broke = true; b.burstAt = b.age; }          // film breaks: bubble gone
+  }
+
+  // Leaves something behind on the surface: the shape (kind 1/2), or for empty bubbles a ring (kind 3)
+  function release(b, x, y, rpx, atSurface) {
+    if (!b.kind) {
+      if (!atSurface) return;
+      frees.push({ x, y, vx: 0, vy: 0, kind: 3, r: rpx, rel: 1, t: 1, m: 1, depth: 1, rise: 1, ang: 0, h: 0, v: 0 });
+    } else {
+      const v = b.body.getLinearVelocity(), t = Math.min(1, b.age / b.rise);
+      frees.push({ x, y, vx: v.x * PPM, vy: -v.y * PPM, kind: b.kind, r: rpx, rel: b.rel,
+        t, m: mat(t), depth: t, rise: b.rise, ang: b.body.getAngle(), h: 0, v: 0 });
+    }
+    if (frees.length > FREE_MAX) frees.shift();
+  }
+
+  function rain(x, y, E, rpx) {
+    const n = Math.min(16, Math.floor(E * 14 + Math.random())), s = 0.5 + Math.sqrt(E);
+    for (let i = 0; i < n && drops.length < DROP_MAX; i++) {
+      const a = Math.random() * TAU, sp = (30 + 90 * Math.random()) * s;
+      drops.push({ x: x + Math.cos(a) * rpx * 0.3, y: y + Math.sin(a) * rpx * 0.3, z: rpx * 0.4,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, vz: (90 + 220 * Math.random()) * s,
+        rd: 1.1 + Math.random() * 2.2, out: false, age: 0 });
+    }
+  }
+
+  function doBurst(b, p, rM) {
+    const x = p.x * PPM, y = -p.y * PPM, rpx = rM * PPM, t = Math.min(1, b.age / b.rise);
+    const mode = b.punc ? 'drop' : (b.age < b.rise ? 'deep' : (b.broke ? 'break' : 'surface'));
+    const cf = b.kind === 1 ? 1.35 : b.kind === 2 ? 1.6 : 1;
+    let E = b.size * b.size * cf * P.power;
+    if (b.age < b.rise) E *= t * t * t;
+    if (mode === 'break') E *= 0.35; else if (mode === 'drop') E *= 0.85;
+    pops.push({ x, y, r: rpx, t: 0, a: mode === 'deep' ? 0.15 + 0.5 * t * t : 0.7 });
+    if (E > 0.002) {
+      const A = Math.min(3, 2.2 * Math.sqrt(E));
+      kick(x, y, -A, rpx * 0.9);
+      events.push({ t: 0.07 + 0.05 * Math.random(), x, y, amp: 0.6 * A, sig: rpx * 0.5 });
+      if (mode === 'surface' || mode === 'drop' || (mode === 'deep' && t > 0.92)) rain(x, y, E, rpx);
+    }
+    release(b, x, y, rpx, b.age >= b.rise);
+  }
+
+  /* ---------- simulation tick ---------- */
+  function update(dt) {
+    updateEmitters(dt);
+    if (P.u > 0.75) { burstT -= dt; if (burstT <= 0) { burstT = 0.5 + Math.random() * 0.7; geyser(); } }
+
+    const Rm = R / PPM, jit = 0.05 + 0.6 * P.u;
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.age += dt;
+      const p = b.body.getPosition();
+      const t = Math.min(1, b.age / b.rise), e = 1 - (1 - t) * (1 - t), rM = b.size * (0.3 + 0.7 * e);
+      if (!b.arr && b.age >= b.rise) { b.arr = true; arrival(b, p, rM); }
+      if (b.age > b.burstAt) {
+        doBurst(b, p, rM);
+        world.destroyBody(b.body);
+        bubbles[i] = bubbles[bubbles.length - 1]; bubbles.pop();
+        continue;
+      }
+      b.fx.getShape().m_radius = rM;
+      const m = b.body.getMass(), d = Math.hypot(p.x, p.y) || 1, q = d / Rm;
+      // meniscus: the surface curves up at the wall, so bubbles sitting on it slide outward and collect there
+      const outv = 0.04 * q + (b.age >= b.rise ? MEN_B * q * q : 0);
+      b.body.applyLinearImpulse(
+        Vec2(m * ((Math.random() - 0.5) * 2 * jit + outv * p.x / d), m * ((Math.random() - 0.5) * 2 * jit + outv * p.y / d)),
+        b.body.getWorldCenter(), true);
+    }
+
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]; ev.t -= dt;
+      if (ev.t <= 0) { kick(ev.x, ev.y, ev.amp, ev.sig); events.splice(i, 1); }
+    }
+
+    // rain. Droplets that leave the glass keep their heading but drift almost imperceptibly slowly, then fade.
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const q = drops[i], ts = q.out ? OUT_SLOW : 1;
+      q.x += q.vx * dt * ts; q.y += q.vy * dt * ts; q.vz -= GRAV * dt * ts; q.z += q.vz * dt * ts;
+      if (!q.out && q.x * q.x + q.y * q.y > R * R) { q.out = true; q.age = 0; }
+      if (q.out) { q.age += dt; if (q.age > 5) drops.splice(i, 1); continue; }
+      if (q.z <= 0 && q.vz < 0) {
+        drops.splice(i, 1);
+        kick(q.x, q.y, -0.18 * q.rd * (0.7 + 0.6 * Math.random()), q.rd * 1.4);
+        for (const b of bubbles) {
+          if (b.punc || b.age < b.rise * 0.85) continue;
+          const p = b.body.getPosition(), dx = p.x * PPM - q.x, dy = -p.y * PPM - q.y;
+          const e = 1 - Math.pow(1 - Math.min(1, b.age / b.rise), 2), rr = b.size * PPM * (0.3 + 0.7 * e) + q.rd;
+          if (dx * dx + dy * dy < rr * rr) { if (Math.random() < 0.75) { b.punc = true; b.burstAt = 0; } break; }
+        }
+      }
+    }
+
+    // floating shapes & rings: they ride the surface — sliding down wave slopes, bobbing, spinning,
+    // and drifting toward the wall along the meniscus
+    for (const f of frees) {
+      f.depth = Math.min(1, f.depth + dt / f.rise);
+      if (FREED_KEEP_MATURING && f.kind !== 3) { f.t = Math.min(1, f.t + dt / f.rise); f.m = mat(f.t); }
+      if (f.depth < 1) {
+        const dmp = 1 / (1 + dt * P.damp);
+        f.vx = f.vx * dmp + (Math.random() - 0.5) * 2 * jit * 4;
+        f.vy = f.vy * dmp + (Math.random() - 0.5) * 2 * jit * 4;
+      } else {
+        const gi = Math.floor((f.x + R) / cs), gj = Math.floor((f.y + R) / cs);
+        if (gi > 0 && gi < N - 1 && gj > 0 && gj < N - 1) {
+          const idx = gj * N + gi;
+          const ex = hh[idx + 1] - hh[idx - 1], ey = hh[idx + N] - hh[idx - N];
+          f.vx -= ex * FLOAT_GAIN * dt; f.vy -= ey * FLOAT_GAIN * dt;
+          f.ang += (ex - ey) * 1.5 * dt;
+          f.h = hh[idx]; f.v = vv[idx];
+        }
+        const dd = Math.hypot(f.x, f.y) || 1, o = MEN_F * (dd / R) * (dd / R);
+        f.vx += f.x / dd * o * dt; f.vy += f.y / dd * o * dt;
+        const dmp = Math.exp(-dt * 2.2); f.vx *= dmp; f.vy *= dmp;
+      }
+      f.x += f.vx * dt; f.y += f.vy * dt;
+      const d = Math.hypot(f.x, f.y), lim = R - f.r - 1;
+      if (d > lim) { f.x *= lim / d; f.y *= lim / d; f.vx *= -0.3; f.vy *= -0.3; }
+    }
+
+    for (let i = pops.length - 1; i >= 0; i--) { pops[i].t += dt; if (pops[i].t > 0.25) pops.splice(i, 1); }
+
+    acc += dt;
+    while (acc >= STEP) {
+      for (const b of bubbles) b.body.setLinearDamping(P.damp);
+      world.step(STEP, 8, 3);
+      acc -= STEP;
+    }
+  }
+
+  /* ---------- main drawing (world px, origin = circle center) ---------- */
+  function polyPath(kind, x, y, sz, ang) {
+    const n = kind === 1 ? 4 : 3, a0 = kind === 1 ? ang + Math.PI / 4 : ang - Math.PI / 2;
+    for (let i = 0; i < n; i++) {
+      const a = a0 + i * TAU / n, px = x + Math.cos(a) * sz, py = y - Math.sin(a) * sz;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function drawShape(kind, x, y, rpx, rel, ang, m, alpha) {
+    const lw = 1 / Math.sqrt(cam.z), ink = TH.ink;
+    const full = rpx * rel, dotR = Math.max(0.8, rpx * 0.07), sz = dotR + (full - dotR) * m, blur = 1 - m;
+    if (blur > 0.02) {
+      ctx.beginPath(); ctx.arc(x, y, dotR + sz * 0.9 * blur + 1, 0, TAU);
+      ctx.fillStyle = `rgba(${ink},${(0.22 * blur * alpha).toFixed(3)})`; ctx.fill();
+    }
+    ctx.beginPath(); polyPath(kind, x, y, sz, ang);
+    const fillA = blur * blur * 0.9 * alpha;
+    if (fillA > 0.01) { ctx.fillStyle = `rgba(${ink},${fillA.toFixed(3)})`; ctx.fill(); }
+    if (blur > 0.05) { ctx.lineWidth = (1 + 4 * blur) * lw; ctx.strokeStyle = `rgba(${ink},${(0.18 * blur * alpha).toFixed(3)})`; ctx.stroke(); }
+    ctx.lineWidth = lw; ctx.lineJoin = 'miter';
+    ctx.strokeStyle = `rgba(${ink},${((0.35 + 0.65 * m) * alpha).toFixed(3)})`; ctx.stroke();
+  }
+
+  const bobR = f => f.r * (1 + clamp(f.h * 0.18 + f.v * 0.25, -0.35, 0.45));   // bob with the local wave
+
+  function drawAxes() {
+    const Z = cam.z, vx0 = cam.x - VX / Z, vx1 = cam.x + (W - VX) / Z, vy0 = cam.y - VY / Z, vy1 = cam.y + (H - VY) / Z;
+    const step = Z >= 4 ? 10 : Z >= 1.5 ? 25 : Z >= 0.7 ? 50 : 100;
+    ctx.save();
+    ctx.strokeStyle = TH.axes; ctx.fillStyle = TH.axT; ctx.lineWidth = 1 / Z; ctx.font = `${10 / Z}px system-ui`;
+    ctx.beginPath(); ctx.moveTo(vx0, 0); ctx.lineTo(vx1, 0); ctx.moveTo(0, vy0); ctx.lineTo(0, vy1); ctx.stroke();
+    ctx.beginPath();
+    for (let k = Math.ceil(vx0 / step); k <= Math.floor(vx1 / step); k++) {
+      const x = k * step; ctx.moveTo(x, -4 / Z); ctx.lineTo(x, 4 / Z);
+      if (k && k % 2 === 0) ctx.fillText(x, x - 8 / Z, 16 / Z);
+    }
+    for (let k = Math.ceil(vy0 / step); k <= Math.floor(vy1 / step); k++) {
+      const y = k * step; ctx.moveTo(-4 / Z, y); ctx.lineTo(4 / Z, y);
+      if (k && k % 2 === 0) ctx.fillText(-y, 8 / Z, y + 3 / Z);
+    }
+    ctx.stroke();
+    ctx.fillText('x', vx1 - 14 / Z, -8 / Z); ctx.fillText('y', 8 / Z, vy0 + 12 / Z);
+    ctx.fillStyle = TH.axT; ctx.beginPath(); ctx.arc(0, 0, 2.5 / Z, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+
+  // The inside of the glass seen from above: rings converge toward the center (infinite depth), with flow arcs.
+  // It is pure art — only the real bubbles are simulated.
+  function drawTunnel(a) {
+    if (a < 0.02) return;
+    const sq = Math.sqrt(cam.z), RINGS = 14;
+    ctx.save(); ctx.globalAlpha = a;
+    for (let i = 0; i < RINGS; i++) {
+      const dd = Math.pow(i / (RINGS - 1), 1.6), r = R / (1 + DEPTH_K * dd), fade = 1 - dd * 0.75;
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU);
+      ctx.strokeStyle = `rgba(${TH.ink},${(0.10 * fade + 0.04).toFixed(3)})`; ctx.lineWidth = (1.2 + (1 - dd) * 1.5) / sq; ctx.stroke();
+    }
+    ctx.strokeStyle = `rgba(${TH.ink},0.05)`; ctx.lineWidth = 1 / sq; ctx.beginPath();
+    for (let i = 0; i < 24; i++) {
+      const ang = i / 24 * TAU, c = Math.cos(ang), s = Math.sin(ang);
+      ctx.moveTo(c * R, s * R); ctx.lineTo(c * R * 0.12, s * R * 0.12);
+    }
+    ctx.stroke();
+    for (const s of swirls) {
+      const r = R / (1 + DEPTH_K * s.dd), a0 = s.a + simT * s.w * (0.4 + P.u * 1.6) * (1 + 3 * s.dd);
+      ctx.beginPath(); ctx.arc(0, 0, r, a0, a0 + s.span);
+      ctx.strokeStyle = `rgba(${TH.ink},${(s.al * (1 - s.dd * 0.6)).toFixed(3)})`; ctx.lineWidth = (0.8 + (1 - s.dd) * 2.2) / sq; ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Bubbles streaming up the glass wall; deeper ones sit nearer the center in this top-down perspective.
+  function drawWallBubbles(a) {
+    if (a < 0.02 || !wallB.length) return;
+    const sq = Math.sqrt(cam.z);
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.beginPath();
+      for (const b of wallB) {
+        if ((b.d < 0.4) !== (pass === 0)) continue;
+        const k = 1 / (1 + DEPTH_K * b.d), rr = R * k, x = Math.cos(b.ang) * rr, y = Math.sin(b.ang) * rr;
+        const r = Math.max(0.5, b.sz * (0.25 + 0.75 * k));
+        ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU);
+      }
+      ctx.fillStyle = `rgba(255,255,255,${(a * (pass ? 0.12 : 0.22)).toFixed(3)})`; ctx.fill();
+      ctx.strokeStyle = `rgba(${TH.bub},${(a * (pass ? 0.4 : 0.85)).toFixed(3)})`; ctx.lineWidth = 0.9 / sq; ctx.stroke();
+    }
+  }
+
+  function drawBubbles(surfacePass) {
+    const sq = Math.sqrt(cam.z), fillA = dark ? 0.10 : 0.30;
+    for (const b of bubbles) {
+      const onSurf = b.age >= b.rise;
+      if (onSurf !== surfacePass) continue;
+      const p = b.body.getPosition(), x = p.x * PPM, y = -p.y * PPM;
+      const t2 = Math.min(1, b.age / b.rise), e = 1 - (1 - t2) * (1 - t2);
+      const r = Math.max(0.8, b.size * PPM * (0.3 + 0.7 * e));
+      const T = onSurf ? Math.max(0, 1 - (b.age - b.rise) / b.life) : 1;
+      const a = onSurf ? 0.7 + 0.25 * T : 0.18 + 0.5 * e;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(a * fillA).toFixed(3)})`; ctx.fill();
+      ctx.strokeStyle = `rgba(${TH.bub},${(a * 0.85).toFixed(3)})`; ctx.lineWidth = (onSurf ? 1.2 : 0.8) / sq; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.35, Math.max(0.5, r * 0.22), 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(a * 0.9).toFixed(3)})`; ctx.fill();
+      if (b.kind) drawShape(b.kind, x, y, r, b.rel, b.body.getAngle(), onSurf ? 1 : mat(t2), 1);
+    }
+  }
+
+  function drawLiquid() {
+    const dk = (P.d - 1) * 2, f = 1 - dk * 0.22, sq = Math.sqrt(cam.z), inv = 1 - surfT;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.clip();
+
+    // the depth of the glass: dark at the center, lighter toward the rim
+    let g = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+    g.addColorStop(0, rgbS(TH.deep[0], f)); g.addColorStop(0.3, rgbS(TH.deep[1], f)); g.addColorStop(1, rgbS(TH.deep[2], f));
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    drawTunnel(0.18 + 0.82 * inv);
+    drawWallBubbles(0.25 + 0.75 * inv);
+
+    // the surface sheen hides the depth when the surface is visible
+    if (surfT > 0.01) {
+      g = ctx.createRadialGradient(0, 0, R * 0.05, 0, 0, R);
+      g.addColorStop(0, rgbS(TH.liq[0], f)); g.addColorStop(0.75, rgbS(TH.liq[1], f)); g.addColorStop(1, rgbS(TH.liq[2], f));
+      ctx.globalAlpha = surfT * 0.9; ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+      ctx.globalAlpha = surfT;
+      for (let i = 0; i < 5; i++) {
+        const cx = Math.cos(simT * 0.15 + i * 1.3) * R * 0.45, cy = Math.sin(simT * 0.12 + i * 2.1) * R * 0.45;
+        const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.35);
+        cg.addColorStop(0, 'rgba(255,255,255,.10)'); cg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = cg; ctx.fillRect(cx - R * 0.35, cy - R * 0.35, R * 0.7, R * 0.7);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // below the surface
+    for (const fr of frees) if (fr.depth < 1) drawShape(fr.kind, fr.x, fr.y, fr.r, fr.rel, fr.ang, fr.m, 0.45 + 0.55 * fr.depth);
+    drawBubbles(false);
+
+    // surface waves / domes / meniscus lighting
+    if (surfT > 0.01) {
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.globalAlpha = surfT; ctx.drawImage(off, -R, -R, 2 * R, 2 * R); ctx.globalAlpha = 1;
+    }
+
+    // on the surface: bubbles, then everything left floating (shapes and rings), all in one crisp batch
+    drawBubbles(true);
+    ctx.beginPath();
+    for (const fr of frees) {
+      if (fr.depth >= 1 && fr.m >= 0.985) {
+        const r = bobR(fr);
+        if (fr.kind === 3) { ctx.moveTo(fr.x + r, fr.y); ctx.arc(fr.x, fr.y, r, 0, TAU); }
+        else polyPath(fr.kind, fr.x, fr.y, r * fr.rel, fr.ang);
+      }
+    }
+    ctx.lineWidth = 1 / sq; ctx.lineJoin = 'miter'; ctx.strokeStyle = `rgba(${TH.ink},.9)`; ctx.stroke();
+    for (const fr of frees) if (fr.depth >= 1 && fr.m < 0.985) drawShape(fr.kind, fr.x, fr.y, bobR(fr), fr.rel, fr.ang, fr.m, 1);
+
+    for (const q of pops) {
+      const k = q.t / 0.25;
+      ctx.beginPath(); ctx.arc(q.x, q.y, q.r * (1 + 0.8 * k), 0, TAU);
+      ctx.strokeStyle = `rgba(${TH.bub},${(q.a * (1 - k)).toFixed(3)})`; ctx.lineWidth = 1 / sq; ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(0, 0, R - 4, 0, TAU);
+    ctx.strokeStyle = `rgba(255,255,255,${(0.10 + 0.18 * surfT).toFixed(3)})`; ctx.lineWidth = 8; ctx.stroke();
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(0, 0, R + 1.5, 0, TAU); ctx.strokeStyle = TH.rim; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, R + 7, 0, TAU); ctx.strokeStyle = TH.rim2; ctx.lineWidth = 1; ctx.stroke();
+  }
+
+  function drawDrops() {
+    const sq = Math.sqrt(cam.z);
+    for (const q of drops) {
+      const fade = q.out ? Math.min(1, (5 - q.age) / 2) : 1, sc2 = 1 + q.z / 150;
+      if (!q.out) {
+        ctx.beginPath(); ctx.arc(q.x, q.y, q.rd * 0.9, 0, TAU);
+        ctx.fillStyle = `rgba(${TH.shade},${(0.2 * Math.max(0, 1 - q.z / 220)).toFixed(3)})`; ctx.fill();
+      }
+      ctx.beginPath(); ctx.arc(q.x, q.y - q.z * 0.15, q.rd * sc2, 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(0.6 * fade).toFixed(3)})`; ctx.fill();
+      ctx.strokeStyle = `rgba(${TH.bub},${(0.8 * fade).toFixed(3)})`; ctx.lineWidth = 0.8 / sq; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x - q.rd * 0.3 * sc2, q.y - q.z * 0.15 - q.rd * 0.3 * sc2, Math.max(0.4, q.rd * 0.3), 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(0.95 * fade).toFixed(3)})`; ctx.fill();
+    }
+  }
+
+  /* ---------- side view: a vertical slice of the same tube ---------- */
+  function drawSide() {
+    const c = sctx;
+    c.setTransform(DPR, 0, 0, DPR, 0, 0);
+    c.fillStyle = TH.sideBg; c.fillRect(0, 0, SIDE_W, H);
+    const sy = Math.round(H * 0.28), cx = SIDE_W / 2, tubeW = SIDE_W * 0.6, half = tubeW / 2;
+    const kS = tubeW / (2 * R), depthPx = H - sy - 8, kZ = Math.max(0.2, (sy - 26) / 320);
+    const f = 1 - (P.d - 1) * 2 * 0.22;
+
+    // liquid column fading away into endless depth
+    const lg = c.createLinearGradient(0, sy, 0, H);
+    lg.addColorStop(0, rgbS(TH.liq[1], f, 0.95)); lg.addColorStop(1, rgbS(TH.liq[2], f, 0));
+    c.fillStyle = lg; c.fillRect(cx - half, sy, tubeW, depthPx + 8);
+    for (let i = 1; i < 9; i++) {
+      const y = sy + depthPx * Math.pow(i / 9, 1.5);
+      c.beginPath(); c.moveTo(cx - half, y); c.lineTo(cx + half, y);
+      c.strokeStyle = `rgba(${TH.ink},${(0.07 * (1 - i / 9)).toFixed(3)})`; c.lineWidth = 1; c.stroke();
+    }
+    // glass walls
+    const wg = c.createLinearGradient(0, sy - 46, 0, H);
+    wg.addColorStop(0, TH.rim); wg.addColorStop(1, 'rgba(128,128,128,0)');
+    c.strokeStyle = wg; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(cx - half, sy - 46); c.lineTo(cx - half, H); c.moveTo(cx + half, sy - 46); c.lineTo(cx + half, H); c.stroke();
+
+    // wall bubbles (visual layer)
+    for (let pass = 0; pass < 2; pass++) {
+      c.beginPath();
+      for (const b of wallB) {
+        if ((b.d < 0.4) !== (pass === 0)) continue;
+        const x = cx + Math.cos(b.ang) * half * 0.94, y = sy + b.d * depthPx, r = Math.max(0.6, b.sz * 0.5 * (1 - b.d * 0.5));
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      }
+      c.strokeStyle = `rgba(${TH.bub},${pass ? 0.3 : 0.7})`; c.lineWidth = 0.9; c.stroke();
+    }
+    // the real bubbles: horizontal = plan x, depth = how far they still have to rise
+    for (let k = 0; k < 3; k++) {
+      c.beginPath();
+      for (const b of bubbles) {
+        const t = Math.min(1, b.age / b.rise), kb = t >= 1 ? 2 : (t < 0.5 ? 0 : 1);
+        if (kb !== k) continue;
+        const e = 1 - (1 - t) * (1 - t), p = b.body.getPosition();
+        const r = Math.max(0.9, b.size * PPM * (0.3 + 0.7 * e) * kS * 1.1);
+        const x = cx + p.x * PPM * kS, y = t >= 1 ? sy - r * 0.4 : sy + (1 - t) * 0.45 * depthPx;
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      }
+      c.strokeStyle = `rgba(${TH.bub},${[0.3, 0.55, 0.9][k]})`; c.lineWidth = 1; c.stroke();
+    }
+    // surface profile along the center line (waves + meniscus)
+    c.beginPath();
+    const row = (N >> 1) * N;
+    for (let i = 2; i < N - 2; i += 2) {
+      if (!mask[row + i]) continue;
+      const v = hh[row + i] + (surfT > 0.01 ? dome[row + i] : rim[row + i]);
+      const x = cx - half + (i + 0.5) / N * tubeW, y = sy - v * 3;
+      c.lineTo(x, y);
+    }
+    c.strokeStyle = TH.rim; c.lineWidth = 1.5; c.stroke();
+    // rain: height above the surface; droplets that left the glass hang almost still beside it
+    for (let pass = 0; pass < 2; pass++) {
+      c.beginPath();
+      for (const q of drops) {
+        if (q.out !== (pass === 1)) continue;
+        const x = cx + q.x * kS, y = sy - q.z * kZ, r = Math.max(0.9, q.rd * 0.7);
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      }
+      c.fillStyle = `rgba(${TH.ink},${pass ? 0.35 : 0.75})`; c.fill();
+    }
+    c.fillStyle = TH.axT; c.font = '10px system-ui'; c.textAlign = 'center';
+    c.fillText('side view', SIDE_W / 2, 14); c.textAlign = 'start';
+    c.strokeStyle = TH.rim2; c.lineWidth = 1; c.strokeRect(0.5, 0.5, SIDE_W - 1, H - 1);
+  }
+
+  /* ---------- frame ---------- */
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (dt > 0) fps += (1 / dt - fps) * 0.05;
+    readParams();
+    const k = 1 - Math.exp(-dt * 12), lim = R * 1.3;
+    cam.tx = clamp(cam.tx, -lim, lim); cam.ty = clamp(cam.ty, -lim, lim);
+    cam.z += (cam.tz - cam.z) * k; cam.x += (cam.tx - cam.x) * k; cam.y += (cam.ty - cam.y) * k;
+    surfT += ((surfOn ? 1 : 0) - surfT) * (1 - Math.exp(-dt * 6));
+
+    if (!paused) { simT += dt; update(dt); updateWall(dt); stepWaves(); }
+    if (surfT > 0.01) { computeDome(); renderSurface(); }
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = TH.bg; ctx.fillRect(0, 0, W, H);
+    ctx.setTransform(DPR * cam.z, 0, 0, DPR * cam.z, DPR * (VX - cam.x * cam.z), DPR * (VY - cam.y * cam.z));
+    drawLiquid(); drawAxes(); drawDrops();
+    if (paused) { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.fillStyle = TH.axT; ctx.font = '12px system-ui'; ctx.fillText('PAUSED', VX - 24, 24); }
+    drawSide();
+
+    $('stats').innerHTML = `bubbles ${bubbles.length}/${MAX} · rain ${drops.length}<br>floating ${frees.length}/${FREE_MAX} · wall ${wallB.length}<br>zoom ×${cam.z.toFixed(2)} · ${Math.round(fps)} fps`;
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------- setup ---------- */
+  function resize() {
+    DPR = window.devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+    cv.width = W * DPR; cv.height = H * DPR; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    sc.width = SIDE_W * DPR; sc.height = H * DPR; sc.style.width = SIDE_W + 'px'; sc.style.height = H + 'px';
+    const wide = W > PANEL_R + 300;
+    VX = wide ? PANEL_R + (W - PANEL_R) / 2 : W / 2; VY = H / 2;
+    diaEl.max = Math.max(160, Math.floor(Math.min((wide ? W - PANEL_R : W) - 40, H - 40)));
+    if (+diaEl.value > +diaEl.max) diaEl.value = diaEl.max;
+    setDiameter(+diaEl.value);
+  }
+  diaEl.addEventListener('input', () => setDiameter(+diaEl.value));
+  $('clear').addEventListener('click', () => { frees.length = 0; });
+  $('pause').addEventListener('click', () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; });
+  $('dark').addEventListener('click', () => { dark = !dark; applyTheme(); });
+  $('surf').addEventListener('click', () => { surfOn = !surfOn; $('surf').textContent = 'Surface: ' + (surfOn ? 'on' : 'off'); });
+  addEventListener('keydown', e => {
+    if (e.code === 'Space' && !/^(BUTTON|INPUT)$/.test(e.target.tagName)) { e.preventDefault(); $('pause').click(); }
+  });
+  addEventListener('resize', resize);
+  applyTheme(); readParams(); resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
