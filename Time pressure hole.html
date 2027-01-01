@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Time pressure hole</title>
+<meta name="claude:search" content="A 3D floor built from one quadrant of a Penrose diagram. Raising time pressure kinks a ray at the origin, sinks the quadrant into a curved hole where balls fall, and squeezes a flat grid into the remaining wedge.">
+<style>
+:root{--bg:#eef1f4;--ink:#17202b;--grid:#687b92;--pen:#5b3fa6;--x:#1763c9;--p:#d32215;color-scheme:light}
+:root.dark{--bg:#070b16;--ink:#dfe7f5;--grid:#7f93b5;--pen:#b39bff;--x:#59a6ff;--p:#ff6b57;color-scheme:dark}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:13px/1.4 "Avenir Next",system-ui,sans-serif;display:flex;flex-direction:column;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+canvas{flex:1;min-height:0;width:100%;touch-action:none;cursor:grab}
+.bar{display:flex;flex-wrap:wrap;gap:6px 12px;padding:8px 12px;align-items:center}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--grid);border-radius:4px;padding:4px 10px;cursor:pointer}
+#info{padding:0 12px 8px;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Floor with a curved hole. Drag to orbit, scroll or pinch to zoom."></canvas>
+<div class="bar">
+<label>Time pressure <input id="press" type="range" min="0" max="100" value="80"></label>
+<button id="top">Top</button><button id="side">Side</button><button id="iso">Angled</button>
+<button id="pause">Pause</button><button id="dark">Dark mode</button>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), g=cv.getContext('2d');
+const L=8, DEPTH=5, Q=Math.PI/2;
+let az=-.5, el=.65, zoom=1, paused=false, m=0;
+
+// Left quadrant of the Penrose diagram: i0 lands on 0,0 and the diagram centre on L,L
+function pen(x,t){
+  const a=(Math.atan(t+x)+Q)/Q*L, b=(Q-Math.atan(t-x))/Q*L;
+  return [a,b,sag(a,b)];
+}
+function sag(a,b){return -DEPTH*m*Math.sin(Math.PI*a/L)*Math.sin(Math.PI*b/L)}
+
+function project([x,y,z]){
+  x-=1.5; y-=3;
+  const X=x*Math.cos(az)-y*Math.sin(az), Y=x*Math.sin(az)+y*Math.cos(az);
+  const depth=Y*Math.cos(el)-z*Math.sin(el), up=Y*Math.sin(el)+z*Math.cos(el);
+  const k=Math.min(cv.clientWidth,cv.clientHeight*1.3)/19*zoom*60/Math.max(60+depth,5);
+  return [cv.clientWidth/2+X*k, cv.clientHeight/2-up*k, k];
+}
+function poly(pts,col,w){
+  g.beginPath(); pts.forEach((p,i)=>{const q=project(p); g[i?'lineTo':'moveTo'](q[0],q[1])});
+  g.strokeStyle=col; g.lineWidth=w; g.stroke();
+}
+function text(t,p,col){const q=project(p); g.fillStyle=col; g.font='600 15px Georgia,serif'; g.textAlign='center'; g.fillText(t,q[0],q[1])}
+
+const engine=Matter.Engine.create({gravity:{x:0,y:0}});
+const spawn=i=>{const e=i%2, r=.3+Math.random()*(L-.6); return {x:e?r:L-.3, y:e?L-.3:r}};
+const balls=Array.from({length:14},(_,i)=>{
+  const p=spawn(i), body=Matter.Bodies.circle(p.x,p.y,.05,{frictionAir:0,collisionFilter:{mask:0}});
+  Matter.Composite.add(engine.world,body); return {body,age:i*40};
+});
+function step(){
+  balls.forEach((o,i)=>{
+    const {x,y}=o.body.position, k=.0016*m;
+    // downhill on the sag surface, with a little drag
+    Matter.Body.setVelocity(o.body,{x:o.body.velocity.x*.985+k*Math.cos(Math.PI*x/L)*Math.sin(Math.PI*y/L),
+                                    y:o.body.velocity.y*.985+k*Math.sin(Math.PI*x/L)*Math.cos(Math.PI*y/L)});
+    if(++o.age>560){o.age=0; Matter.Body.setPosition(o.body,spawn(i)); Matter.Body.setVelocity(o.body,{x:0,y:0})}
+  });
+  Matter.Engine.update(engine,1000/60);
+}
+
+function draw(){
+  const css=getComputedStyle(document.documentElement), c=n=>css.getPropertyValue(n);
+  const d=devicePixelRatio||1, w=cv.clientWidth, h=cv.clientHeight;
+  cv.width=w*d; cv.height=h*d; g.setTransform(d,0,0,d,0,0);
+  const P=+$('press').value, th=Math.PI-m*Math.PI/3, e=[Math.cos(th),Math.sin(th)];
+  if(m>0){
+    // flat wedge between the y axis and the pressure ray: every grid line kept, sheared to fit
+    for(let k=0;k<=L;k++){
+      poly([[0,k,0],[L*e[0],k+L*e[1],0]],c('--grid'),1);
+      poly([[k*e[0],k*e[1],0],[k*e[0],k*e[1]+L,0]],c('--grid'),1);
+    }
+    // hole: constant-x and constant-t lines of the quadrant
+    const N=60, S=[0,.2,.4,.65,1,1.5,2.3,4,9];
+    S.forEach(s=>{
+      if(s) poly(Array.from({length:N+1},(_,i)=>pen(-s,s*(2*i/N-1))),c('--pen'),1.2);
+      (s?[s,-s]:[0]).forEach(t=>poly([...Array.from({length:N},(_,i)=>pen(-s-Math.tan(Q*.999*i/N),t)),[0,0,0]],c('--pen'),1.2));
+    });
+    const edge=f=>Array.from({length:N+1},(_,i)=>f(L*i/N));
+    [edge(a=>[a,0,0]),edge(b=>[0,b,0]),edge(b=>[L,b,0]),edge(a=>[a,L,0])].forEach(p=>poly(p,c('--ink'),1.5));
+    balls.forEach(({body})=>{
+      const {x,y}=body.position, q=project([x,y,sag(x,y)]);
+      g.fillStyle='#f08a00'; g.beginPath(); g.arc(q[0],q[1],Math.max(3,q[2]*.14),0,7); g.fill();
+    });
+    text('i⁰ (0,0,0)',[-.2,-.8,0],c('--ink')); text('diagram centre',[L+.3,L+.5,0],c('--ink'));
+  }
+  // x ray: its own colour, drawn from 0 outward
+  poly([[0,0,0],[11,0,0]],c('--x'),3); text('x',[11.5,0,0],c('--x'));
+  // time pressure ray ends at 0,0,0 and never continues onto x
+  poly([[11*e[0],11*e[1],0],[0,0,0]],c('--p'),3); text('time pressure',[9*e[0],9*e[1]-.8,0],c('--p'));
+  const phase=paused?0:(performance.now()/900)%1, size=.15+P/100;
+  for(let i=1;i<=10;i++){
+    const r=i+phase, at=n=>[e[0]*r-e[1]*n, e[1]*r+e[0]*n, 0];
+    poly([at(-size/2),at(size/2)],c('--p'),1+P/40);
+  }
+  poly([[0,0,-DEPTH-1],[0,0,5]],c('--ink'),1.5); text('z',[0,0,5.5],c('--ink'));
+  const deg=th*180/Math.PI;
+  $('info').textContent=m
+    ?`Ray angle ${deg.toFixed(1)}° | flat wedge ${(deg-90).toFixed(1)}°, area ${(L*L*Math.sin(th-Q)).toFixed(1)} of ${L*L} | hole depth ${(DEPTH*m).toFixed(2)}`
+    :`Pressure ${P}: at or below 50, straight 180° line, no floor`;
+}
+function frame(){
+  m=Math.max(0,($('press').value-50)/50);
+  if(!paused) step();
+  draw(); requestAnimationFrame(frame);
+}
+const view=(a,e)=>()=>{az=a; el=e; zoom=1};
+$('top').onclick=view(0,Q); $('side').onclick=view(0,0); $('iso').onclick=view(-.5,.65);
+$('pause').onclick=e=>{paused=!paused; e.target.textContent=paused?'Play':'Pause'};
+function setDark(v){document.documentElement.classList.toggle('dark',v); $('dark').textContent=v?'Light mode':'Dark mode'}
+$('dark').onclick=()=>setDark(!document.documentElement.classList.contains('dark'));
+const ptr=new Map(), zoomBy=f=>zoom=Math.min(3,Math.max(.4,zoom*f));
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId,e)};
+cv.onpointerup=cv.onpointercancel=e=>ptr.delete(e.pointerId);
+cv.onpointermove=e=>{
+  const o=ptr.get(e.pointerId); if(!o) return;
+  const p=[...ptr.values()].find(p=>p.pointerId!=e.pointerId);
+  if(p) zoomBy(Math.hypot(e.clientX-p.clientX,e.clientY-p.clientY)/(Math.hypot(o.clientX-p.clientX,o.clientY-p.clientY)||1));
+  else {az+=(e.clientX-o.clientX)*.008; el=Math.max(-Q,Math.min(Q,el+(e.clientY-o.clientY)*.008))}
+  ptr.set(e.pointerId,e);
+};
+cv.addEventListener('wheel',e=>{e.preventDefault(); zoomBy(Math.exp(-e.deltaY*.001))},{passive:false});
+setDark(matchMedia('(prefers-color-scheme: dark)').matches);
+frame();
+</script>
+</body>
+</html>

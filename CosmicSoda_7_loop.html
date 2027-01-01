@@ -1,0 +1,1175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fizz Field – meniscus fates and traps</title>
+<style>
+  :root{--bg:#dfe2e6;--fg:#1d2228;--mut:#5b6572;--panel:rgba(236,238,241,.92);--bd:#9aa1ab;
+        --btn:rgba(210,214,219,.8);--btnh:#c3c8ce;--acc:#555}
+  body.dark{--bg:#0c0e11;--fg:#d8dce2;--mut:#8a93a0;--panel:rgba(16,19,24,.92);--bd:#303743;
+        --btn:rgba(27,34,45,.8);--btnh:#27303d;--acc:#aaa}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+  canvas{display:block;position:absolute}
+  #c{inset:0;cursor:grab;z-index:0}
+  #c.drag{cursor:grabbing}
+  #side{left:12px;top:0;z-index:1}
+  #panel{position:absolute;top:12px;right:12px;width:290px;box-sizing:border-box;max-height:calc(100vh - 24px);
+    overflow:auto;padding:12px 16px;background:var(--panel);border:1px solid var(--bd);
+    border-radius:10px;font-size:13px;z-index:2}
+  #panel h1{font-size:13px;margin:0 0 10px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
+  .btns{display:flex;gap:6px;margin-bottom:12px}
+  button{flex:1;padding:6px 4px;background:var(--btn);color:var(--fg);border:1px solid var(--bd);
+    border-radius:6px;cursor:pointer;font-size:12px}
+  button:hover{background:var(--btnh)}
+  .row{margin-bottom:12px}
+  .row label{display:flex;justify-content:space-between;margin-bottom:4px}
+  .row label b{font-weight:600}
+  input[type=range]{width:100%;accent-color:var(--acc)}
+  .hint{font-size:11px;color:var(--mut);line-height:1.4}
+  #clear{width:100%;margin-top:8px}
+  #stats{font-size:11px;color:var(--mut);margin-top:8px;line-height:1.5}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="side"></canvas>
+
+<div id="panel">
+  <h1>Fizz Field</h1>
+  <div class="btns">
+    <button id="pause">Pause</button>
+    <button id="dark">Dark mode</button>
+    <button id="surf">Surface: on</button>
+  </div>
+  <div class="row">
+    <label>Circle diameter <b id="diaV"></b></label>
+    <input id="dia" type="range" min="120" max="700" step="1" value="360">
+  </div>
+  <div class="row">
+    <label>Fizz rate <b id="fizzV"></b></label>
+    <input id="fizz" type="range" min="0" max="100" step="1" value="35">
+    <div class="hint">0–30 gentle · 31–60 intense · 61–100 adds a violent boil</div>
+  </div>
+  <div class="row">
+    <label>Soda density <b id="densV"></b></label>
+    <input id="dens" type="range" min="0" max="50" step="1" value="0">
+    <div class="hint">Higher: thicker drag, slower rise, longer-lived films, damped ripples, darker tone</div>
+  </div>
+  <div class="row">
+    <label>Burst power <b id="powV"></b></label>
+    <input id="pow" type="range" min="0" max="300" step="5" value="100">
+    <div class="hint">Scales ripple strength and how much rain a burst throws</div>
+  </div>
+  <div class="hint">Wheel: zoom · drag: pan · double-click: reset view · Space: pause</div>
+  <button id="clear">Clear floating shapes &amp; circles</button>
+  <h1 style="font-size:15px;margin-top:14px">Loop engine</h1>
+  <div class="hint">Two people, left and right halves. Each second: observe the waves on your side, interpret (doubt), feel, act (emit fizz).</div>
+  <div class="btns"><button id="eng">Engine: on</button><button id="engr">Reset engine</button></div>
+  <div id="engsl"></div>
+  <canvas id="engc" width="260" height="90" style="width:100%"></canvas>
+  <div class="hint">Solid: amplitude. Dashed: doubt. Strong line: person 1, faint: person 2.</div>
+  <div id="engs" class="hint"></div>
+  <div id="stats"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/planck-js@0.3.31/dist/planck.min.js"></script>
+<script>
+(() => {
+  const pl = planck, Vec2 = pl.Vec2;
+  const PPM = 20, STEP = 1 / 60, TAU = Math.PI * 2;
+  const MAX = 800, FREE_MAX = 3000, DROP_MAX = 360, WALL_MAX = 600;
+
+  /* ---------- tunables ---------- */
+  const P_SQUARE = 0.30, P_TRIANGLE = 0.30, P_DEEP_BURST = 0.28, MATURE_K = 4.5;
+  const FREED_KEEP_MATURING = false, EMITTERS = 48;
+  const E = { on: true, L: [1.2, 1.2], t0: [.3, .3], fl: .1, c: .3, eta: .8, rho: .02, sens: 6, k: .8, a: [.8, .8], th: [.3, .3], obs: [0, 0], drive: [1, 1], hist: [[], []], T: 0 };
+  const N = 192, NN = N * N, WAVE_C2 = 0.2, WAVE_STEPS = 3, DOME_AMP = 0.30, SHADE = 0.9;
+  const GRAV = 520, LX = -0.6, LY = -0.8;
+  const MENISCUS = 2.0;        // fixed at 200%
+  const MEN_BUB = 0.035;       // meniscus pull on surface bubbles
+  const MEN_FLT = 40;          // meniscus pull on floating shapes/circles (px/s²)
+  const FLOAT_GAIN = 160;      // how strongly floating shapes slide with the ripples
+  const DEPTH_K = 9;           // glass-wall perspective: radius at depth d = R / (1 + DEPTH_K·d)
+  const WALL_EM = 18;          // visual-only wall emitters
+  // what happens to bubbles that have collected at the meniscus
+  const FATE_BURST = 0.40, FATE_IMPLODE = 0.30;   // the rest absorb their neighbors
+  // circle / shape rules
+  const GROWTHS_TO_TRAP = 3;   // growth events (absorb a circle and grow) before a circle becomes a trap
+  const CLUSTER_K = 6;         // how strongly trapped shapes gather by size
+  const SIDE_L = 12, SIDE_W = 270, PANEL_W = 290;
+
+  /* ---------- themes (greyscale only) ---------- */
+  const THEMES = {
+    light: { bg: '#dfe2e6', sideBg: '#cfd3d8', liq: [[240,240,240],[205,205,205],[150,150,150]],
+             deep: [[48,48,48],[96,96,96],[150,150,150],[204,204,204]], core: '0,0,0',
+             ink: '0,0,0', bub: '70,70,70', shade: '25,25,25',
+             axes: 'rgba(0,0,0,.35)', axT: 'rgba(0,0,0,.6)', rim: 'rgba(50,50,50,.85)', rim2: 'rgba(0,0,0,.18)' },
+    dark:  { bg: '#0c0e11', sideBg: '#090b0d', liq: [[96,96,96],[56,56,56],[26,26,26]],
+             deep: [[2,2,2],[14,14,14],[38,38,38],[72,72,72]], core: '0,0,0',
+             ink: '238,238,238', bub: '255,255,255', shade: '0,0,0',
+             axes: 'rgba(255,255,255,.35)', axT: 'rgba(255,255,255,.55)', rim: 'rgba(225,225,225,.8)', rim2: 'rgba(255,255,255,.14)' }
+  };
+  let TH = THEMES.light, dark = false, shR = 25, shG = 25, shB = 25;
+  const rgbS = (c, f, a) => a === undefined ? `rgb(${c[0]*f|0},${c[1]*f|0},${c[2]*f|0})` : `rgba(${c[0]*f|0},${c[1]*f|0},${c[2]*f|0},${a})`;
+
+  const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  const sc = document.getElementById('side'), sctx = sc.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const diaEl = $('dia'), fizzEl = $('fizz'), densEl = $('dens'), powEl = $('pow');
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const smooth = x => x * x * (3 - 2 * x);
+
+  let W, H, DPR, VX, VY;
+  let R = 180, cs = 1;
+  const world = new pl.World({ gravity: Vec2(0, 0) });
+  let wall = null, bubbles = [], pops = [], frees = [], drops = [], events = [], wallB = [], boils = [], traps = [];
+  let acc = 0, burstT = 0, boilT = 0, last = performance.now(), fps = 60, simT = 0, frameN = 0, lastMen = -1;
+  let paused = false, surfOn = true, surfT = 1;
+  let P = {};
+
+  const mat = t => (Math.exp(MATURE_K * t) - 1) / (Math.exp(MATURE_K) - 1);
+
+  function applyTheme() {
+    TH = dark ? THEMES.dark : THEMES.light;
+    document.body.classList.toggle('dark', dark);
+    const s = TH.shade.split(',').map(Number); shR = s[0]; shG = s[1]; shB = s[2];
+    $('dark').textContent = dark ? 'Light mode' : 'Dark mode';
+  }
+
+  /* ---------- camera (world px, origin = circle center) ---------- */
+  const cam = { x: 0, y: 0, z: 1, tx: 0, ty: 0, tz: 1 };
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const rect = cv.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const wx = (mx - VX) / cam.tz + cam.tx, wy = (my - VY) / cam.tz + cam.ty;
+    cam.tz = clamp(cam.tz * Math.exp(-e.deltaY * 0.0015), 0.4, 8);
+    cam.tx = wx - (mx - VX) / cam.tz; cam.ty = wy - (my - VY) / cam.tz;
+  }, { passive: false });
+  let dragging = false, lx = 0, ly = 0;
+  cv.addEventListener('mousedown', e => { dragging = true; lx = e.clientX; ly = e.clientY; cv.classList.add('drag'); });
+  addEventListener('mouseup', () => { dragging = false; cv.classList.remove('drag'); });
+  addEventListener('mousemove', e => {
+    if (!dragging) return;
+    cam.x -= (e.clientX - lx) / cam.z; cam.y -= (e.clientY - ly) / cam.z;
+    cam.tx = cam.x; cam.ty = cam.y; lx = e.clientX; ly = e.clientY;
+  });
+  cv.addEventListener('dblclick', () => { cam.tx = 0; cam.ty = 0; cam.tz = 1; });
+
+  /* ---------- surface height-field ---------- */
+  const hh = new Float32Array(NN), vv = new Float32Array(NN), dome = new Float32Array(NN);
+  const rimS = new Float32Array(NN), mask = new Uint8Array(NN);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const dx = i + 0.5 - N / 2, dy = j + 0.5 - N / 2;
+    mask[j * N + i] = Math.hypot(dx, dy) <= N / 2 - 1.5 ? 1 : 0;
+  }
+  const off = document.createElement('canvas'); off.width = off.height = N;
+  const octx = off.getContext('2d'), img = octx.createImageData(N, N);
+
+  // Meniscus: the surface curves DOWN toward the wall. Lighting uses this array; the push on bubbles and
+  // shapes is an analytic falloff, so it costs nothing per grid cell.
+  function rebuildRim() {
+    const A = 0.9 * P.men, w = 4 + 2.5 * P.men, Rn = N / 2 - 1.5;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const idx = j * N + i;
+      if (!mask[idx]) { rimS[idx] = 0; continue; }
+      rimS[idx] = -A * Math.exp(-(Rn - Math.hypot(i + 0.5 - N / 2, j + 0.5 - N / 2)) / w);
+    }
+  }
+
+  function kick(x, y, amp, sigPx) {
+    amp *= engKick(x);
+    const gi = (x + R) / cs, gj = (y + R) / cs, sg = Math.max(1.1, sigPx / cs);
+    const rad = Math.ceil(sg * 2.6), inv = 1 / (2 * sg * sg);
+    const i0 = Math.max(1, Math.floor(gi - rad)), i1 = Math.min(N - 2, Math.ceil(gi + rad));
+    const j0 = Math.max(1, Math.floor(gj - rad)), j1 = Math.min(N - 2, Math.ceil(gj + rad));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const idx = j * N + i; if (!mask[idx]) continue;
+      const dx = i + 0.5 - gi, dy = j + 0.5 - gj;
+      vv[idx] = clamp(vv[idx] + amp * Math.exp(-(dx * dx + dy * dy) * inv), -8, 8);
+    }
+  }
+
+  function stepWaves() {
+    const damp = 0.9975 - (P.d - 1) * 0.01;
+    for (let s = 0; s < WAVE_STEPS; s++) {
+      for (let j = 1; j < N - 1; j++) {
+        let idx = j * N + 1;
+        for (let i = 1; i < N - 1; i++, idx++) {
+          if (!mask[idx]) continue;
+          const c = hh[idx];
+          const l = mask[idx - 1] ? hh[idx - 1] : c, r = mask[idx + 1] ? hh[idx + 1] : c;
+          const u = mask[idx - N] ? hh[idx - N] : c, d = mask[idx + N] ? hh[idx + N] : c;
+          vv[idx] = (vv[idx] + WAVE_C2 * (l + r + u + d - 4 * c) - 0.0012 * c) * damp;
+        }
+      }
+      for (let idx = 0; idx < NN; idx++) if (mask[idx]) hh[idx] += vv[idx];
+    }
+  }
+
+  function addDome(x, y, rpx, amp) {
+    const rc = rpx / cs, gi = (x + R) / cs, gj = (y + R) / cs, ext = rc * 1.7;
+    const i0 = Math.max(1, Math.floor(gi - ext)), i1 = Math.min(N - 2, Math.ceil(gi + ext));
+    const j0 = Math.max(1, Math.floor(gj - ext)), j1 = Math.min(N - 2, Math.ceil(gj + ext));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const idx = j * N + i; if (!mask[idx]) continue;
+      const dx = i + 0.5 - gi, dy = j + 0.5 - gj, d = Math.sqrt(dx * dx + dy * dy) / rc;
+      if (d < 1) { const q = 1 - d * d; dome[idx] += amp * rc * q * q; }
+      else if (d < 1.7) { const k = d - 1.25; dome[idx] -= 0.10 * amp * rc * Math.exp(-k * k / 0.05); }
+    }
+  }
+
+  function computeDome() {
+    dome.set(rimS);
+    for (const b of bubbles) {
+      const t = Math.min(1, b.age / b.rise);
+      if (t < 0.7 || b.sc < 0.05) continue;
+      const u = t < 1 ? (t - 0.7) / 0.3 : 1, s = u * u * (3 - 2 * u);
+      const T = b.age >= b.rise ? Math.max(0, 1 - (b.age - b.rise) / b.life) : 1;
+      const p = b.body.getPosition();
+      // bigger bubbles stand up more from the surface (higher Bond number)
+      addDome(p.x * PPM, -p.y * PPM, b.size * PPM * (0.3 + 0.7 * t) * b.sc,
+        DOME_AMP * s * (0.35 + 0.65 * Math.sqrt(T)) * (0.7 + 0.6 * b.sN));
+    }
+  }
+
+  function renderSurface() {
+    const d = img.data;
+    for (let j = 1; j < N - 1; j++) {
+      for (let i = 1; i < N - 1; i++) {
+        const idx = j * N + i, o = idx * 4;
+        if (!mask[idx]) { d[o + 3] = 0; continue; }
+        const gx = (hh[idx + 1] + dome[idx + 1]) - (hh[idx - 1] + dome[idx - 1]);
+        const gy = (hh[idx + N] + dome[idx + N]) - (hh[idx - N] + dome[idx - N]);
+        const s = -(gx * LX + gy * LY) * SHADE, steep = Math.min(1, Math.hypot(gx, gy) * 0.6);
+        if (s >= 0) { d[o] = 255; d[o + 1] = 255; d[o + 2] = 255; d[o + 3] = Math.min(160, s * 120 + steep * 18); }
+        else { d[o] = shR; d[o + 1] = shG; d[o + 2] = shB; d[o + 3] = Math.min(130, -s * 100); }
+      }
+    }
+    octx.putImageData(img, 0, 0);
+  }
+
+  /* ---------- emitters (real bubbles) ---------- */
+  function randDisc() {
+    const a = Math.random() * TAU, f = Math.sqrt(Math.random()) * 0.92;
+    return [Math.cos(a) * f, Math.sin(a) * f];
+  }
+  const emitters = [];
+  for (let i = 0; i < EMITTERS; i++) {
+    const p = randDisc();
+    emitters.push({ fx: p[0], fy: p[1], state: 'idle', timer: Math.random() * 3, left: 0, k: 0, tau: 0.08, relocT: -1 });
+  }
+
+  /* ---------- visual-only glass-wall layer ---------- */
+  const wEm = [];
+  for (let i = 0; i < WALL_EM; i++) wEm.push({ ang: Math.random() * TAU, d0: 0.25 + Math.random() * 0.75, state: 'idle',
+    timer: Math.random() * 3, left: 0, tau: 0.12, relocT: -1 });
+
+  function updateWall(dt) {
+    const u = P.u;
+    if (u > 0.005) {
+      const n = Math.min(WALL_EM, 3 + Math.floor(15 * u));
+      for (let i = 0; i < n; i++) {
+        const e = wEm[i];
+        if (e.relocT >= 0) {
+          e.relocT -= dt;
+          if (e.relocT < 0) { e.ang = Math.random() * TAU; e.d0 = 0.25 + Math.random() * 0.75; e.relocT = -1; }
+        }
+        e.timer -= dt;
+        if (e.state === 'idle') {
+          if (e.timer <= 0) { e.state = 'burst'; e.left = 3 + ((Math.random() * 7) | 0); e.tau = 0.08 + Math.random() * 0.12; e.timer = 0; }
+        } else {
+          while (e.timer <= 0 && e.left > 0) {
+            if (wallB.length < WALL_MAX) wallB.push({ ang: e.ang + (Math.random() - 0.5) * 0.05, d: e.d0,
+              v: 0.22 + Math.random() * 0.2, sz: 1.4 + Math.random() * 2.6, ph: Math.random() * TAU });
+            e.left--; e.timer += e.tau * (0.7 + 0.6 * Math.random());
+          }
+          if (e.left <= 0) {
+            e.state = 'idle';
+            const idle = (0.6 + Math.random() * 2.5) / (0.25 + u * 1.5 * (1 + P.mid + P.hi));
+            e.timer = idle; e.relocT = idle * (0.1 + 0.8 * Math.random());
+          }
+        }
+      }
+    }
+    for (let i = wallB.length - 1; i >= 0; i--) {
+      const b = wallB[i];
+      b.d -= dt * b.v * (1 + (1 - b.d) * 3);
+      b.ang += Math.sin(b.ph + b.d * 9) * dt * 0.02;
+      if (b.d <= 0) { wallB[i] = wallB[wallB.length - 1]; wallB.pop(); }
+    }
+  }
+
+  /* ---------- controls ---------- */
+  function readParams() {
+    const f = +fizzEl.value, u = f / 100, d = 1 + densEl.value / 100;
+    const mid = smooth(clamp((f - 30) / 30, 0, 1)), hi = smooth(clamp((f - 60) / 40, 0, 1));
+    const base = u < 0.005 ? 0 : 3 + 450 * u * u;
+    P = {
+      f, u, d, mid, hi, power: powEl.value / 100, men: MENISCUS,
+      rate: base * (1 + 1.8 * mid) * (1 + 0.9 * hi),
+      speed: (0.2 + 2.2 * u) * (1 + 0.6 * mid + 0.5 * hi),
+      jit: (0.05 + 0.6 * u) * (1 + 0.5 * mid + 0.8 * hi),
+      surf: (u === 0 ? 0.3 : 2.8 - 2.45 * Math.sqrt(u)) * (1 + (d - 1) * 3),
+      damp: 0.8 + (d - 1) * 10
+    };
+    if (P.men !== lastMen) { lastMen = P.men; rebuildRim(); }
+    $('diaV').textContent = Math.round(R * 2) + ' px';
+    $('fizzV').textContent = f + ' · ' + (f === 0 ? 'flat water' : f < 15 ? 'still' : f < 31 ? 'gentle' : f < 46 ? 'lively' :
+      f < 61 ? 'intense' : f < 81 ? 'boiling' : 'violent boil');
+    $('densV').textContent = d.toFixed(2);
+    $('powV').textContent = Math.round(P.power * 100) + '%';
+  }
+
+  /* ---------- Box2D world ---------- */
+  function buildWall() {
+    if (wall) world.destroyBody(wall);
+    wall = world.createBody();
+    const n = 72, r = R / PPM, v = [];
+    for (let i = 0; i < n; i++) { const a = i / n * TAU; v.push(Vec2(Math.cos(a) * r, Math.sin(a) * r)); }
+    wall.createFixture(pl.Chain(v, true), { friction: 0.1, restitution: 0.3 });
+  }
+
+  function setDiameter(dPx) {
+    const newR = dPx / 2;
+    if (wall) {
+      const k = newR / R;
+      for (const b of bubbles) { const p = b.body.getPosition(); b.body.setPosition(Vec2(p.x * k, p.y * k)); }
+      for (const f of frees) { f.x *= k; f.y *= k; }
+      drops.length = 0; pops.length = 0; events.length = 0; boils.length = 0;
+    }
+    R = newR; cs = 2 * R / N;
+    buildWall();
+  }
+
+  function pickKind() {
+    const r = Math.random();
+    return r < P_SQUARE ? 1 : r < P_SQUARE + P_TRIANGLE ? 2 : 0;
+  }
+
+  function spawn(x, y, speed) {
+    if (bubbles.length >= MAX) return;
+    const raw = 0.18 + Math.pow(Math.random(), 2.2) * 0.62, sN = (raw - 0.18) / 0.62;
+    const size = raw * (1 - (P.d - 1) * 0.5);
+    const body = world.createDynamicBody({ position: Vec2(x, y), linearDamping: P.damp, angularDamping: 0.6 });
+    const fx = body.createFixture(pl.Circle(size * 0.3), { density: 1, friction: 0.05, restitution: 0.35 });
+    const a = Math.random() * TAU;
+    body.setLinearVelocity(Vec2(Math.cos(a) * speed, Math.sin(a) * speed));
+    // bigger bubbles rise faster (rise speed climbs steeply with radius)
+    const rise = (0.7 + Math.random() * 0.8) * (1 + (P.d - 1) * 4) * (1.25 - 0.6 * sN);
+    const life = P.surf * (0.6 + Math.random() * 0.8);
+    const deep = Math.random() < P_DEEP_BURST;
+    bubbles.push({
+      body, fx, size, sN, age: 0, rise, life, kind: pickKind(), rel: 0.5 + Math.random() * 0.2,
+      burstAt: deep ? rise * (0.10 + 0.88 * Math.random()) : rise + life,
+      arr: false, broke: false, punc: false,
+      sc: 1, fate: null, menT: -1, mode: null, imp: 0, abT: 0, absorbedBy: null, gainRate: 0, gone: false
+    });
+  }
+
+  function emitFrom(e) {
+    if (E.on && Math.random() > E.drive[e.fx < 0 ? 0 : 1]) return;   // the loop thins the fizz: action = emission
+    const Rm = R / PPM;
+    let x = e.fx * Rm + (Math.random() - 0.5) * 0.6, y = e.fy * Rm + (Math.random() - 0.5) * 0.6;
+    const m = Math.hypot(x, y), lim = Rm - 0.6;
+    if (m > lim) { x *= lim / m; y *= lim / m; }
+    spawn(x, y, P.speed);
+  }
+
+  function updateEmitters(dt) {
+    if (!P.rate) return;
+    const n = Math.min(EMITTERS, 4 + Math.floor(44 * P.u)), avg = P.rate / n;
+    for (let i = 0; i < n; i++) {
+      const e = emitters[i];
+      if (e.relocT >= 0) {
+        e.relocT -= dt;
+        if (e.relocT < 0) { const p = randDisc(); e.fx = p[0]; e.fy = p[1]; e.relocT = -1; }
+      }
+      e.timer -= dt;
+      if (e.state === 'idle') {
+        if (e.timer <= 0) {
+          e.state = 'burst';
+          e.k = e.left = 4 + ((Math.random() * 11) | 0);
+          e.tau = Math.min(0.05 + Math.random() * 0.07, 0.6 / avg);
+          e.timer = 0;
+        }
+      } else {
+        while (e.timer <= 0 && e.left > 0) { emitFrom(e); e.left--; e.timer += e.tau * (0.7 + 0.6 * Math.random()); }
+        if (e.left <= 0) {
+          e.state = 'idle';
+          const idle = Math.max(0.05, (e.k / avg - e.k * e.tau) * (0.6 + 0.8 * Math.random()));
+          e.timer = idle; e.relocT = idle * (0.1 + 0.8 * Math.random());
+        }
+      }
+    }
+  }
+
+  function geyser() {
+    const Rm = R / PPM, a = Math.random() * TAU, f = Math.sqrt(Math.random()) * 0.75;
+    const cx = Math.cos(a) * f * Rm, cy = Math.sin(a) * f * Rm;
+    const n = Math.floor((12 + Math.random() * 20) * (1 + 1.2 * P.hi));
+    for (let i = 0; i < n; i++) spawn(cx + (Math.random() - 0.5), cy + (Math.random() - 0.5), 3 + Math.random() * 5);
+  }
+
+  /* ---------- violent boil (fizz 61–100) ---------- */
+  function updateBoil(dt) {
+    if (P.hi > 0) {
+      boilT -= dt;
+      const maxB = 2 + Math.floor(10 * P.hi);
+      if (boilT <= 0 && boils.length < maxB) {
+        boilT = (0.30 - 0.24 * P.hi) * (0.4 + Math.random() * 1.2);
+        const a = Math.random() * TAU, f = Math.sqrt(Math.random()) * 0.85;
+        boils.push({ x: Math.cos(a) * f * R, y: Math.sin(a) * f * R, rad: R * (0.07 + 0.10 * Math.random()),
+          t: 0, life: 0.6 + Math.random() * 0.9, amp: 0.5 + Math.random() * 0.5 });
+      }
+    }
+    for (let i = boils.length - 1; i >= 0; i--) {
+      const b = boils[i]; b.t += dt;
+      const env = Math.sin(Math.PI * Math.min(1, b.t / b.life));
+      if (P.power > 0) kick(b.x, b.y, 0.55 * b.amp * env * P.power, b.rad * 0.75);
+      const reach = b.rad * 2.1;
+      for (const bb of bubbles) {
+        const p = bb.body.getPosition(), dx = p.x * PPM - b.x, dy = -p.y * PPM - b.y, d2 = dx * dx + dy * dy;
+        if (d2 > reach * reach) continue;
+        const d = Math.sqrt(d2) || 1, fo = (1 - d / reach) * env * P.hi * 0.45, m = bb.body.getMass();
+        bb.body.applyLinearImpulse(Vec2(m * dx / d * fo, -m * dy / d * fo), bb.body.getWorldCenter(), true);
+      }
+      for (const f of frees) {
+        if (f.host || f.depth < 1) continue;
+        const dx = f.x - b.x, dy = f.y - b.y, d2 = dx * dx + dy * dy;
+        if (d2 > reach * reach) continue;
+        const d = Math.sqrt(d2) || 1, fo = (1 - d / reach) * env * P.hi * 220 * dt;
+        f.vx += dx / d * fo; f.vy += dy / d * fo;
+      }
+      if (b.t >= b.life) {
+        boils.splice(i, 1);
+        const E = (0.3 + 0.9 * Math.random()) * P.hi * P.power;
+        pops.push({ x: b.x, y: b.y, r: b.rad, t: 0, dur: 0.25, a: 0.6, kind: 'ring', fr: null });
+        if (E > 0.002) {
+          const A = Math.min(3.5, 2.4 * Math.sqrt(E));
+          kick(b.x, b.y, -A, b.rad * 0.9);
+          events.push({ t: 0.08, x: b.x, y: b.y, amp: 0.7 * A, sig: b.rad * 0.5 });
+          rain(b.x, b.y, E * 1.5, b.rad, 0.4, true);
+        }
+        const n = 6 + Math.floor(8 * P.hi);
+        for (let k = 0; k < n; k++) spawn((b.x + (Math.random() - 0.5) * b.rad) / PPM, -(b.y + (Math.random() - 0.5) * b.rad) / PPM, 2 + Math.random() * 4);
+      }
+    }
+  }
+
+  /* ---------- arrival, tension, bursts, rain ---------- */
+  function arrival(b, p, rM) {
+    kick(p.x * PPM, -p.y * PPM, 0.9 * b.size, rM * PPM * 0.8);
+    const pBreak = clamp(0.18 + b.size * 0.2 - (P.d - 1) * 0.6, 0.03, 0.5);
+    if (Math.random() < pBreak) { b.broke = true; b.burstAt = b.age; }
+  }
+
+  // What a bubble leaves behind on the surface: a shape (kind 1/2) or, for an empty bubble, a circle (kind 3)
+  function release(b, x, y, rpx, atSurface) {
+    if (!b.kind) {
+      if (!atSurface) return;
+      frees.push({ x, y, vx: 0, vy: 0, kind: 3, r: rpx, rel: 1, t: 1, m: 1, depth: 1, rise: 1, ang: 0, h: 0, v: 0,
+        stage: 0, dead: false, members: null, phase: 0, gr: 0, sz: 0 });
+    } else {
+      const v = b.body.getLinearVelocity(), t = Math.min(1, b.age / b.rise);
+      frees.push({ x, y, vx: v.x * PPM, vy: -v.y * PPM, kind: b.kind, r: rpx, rel: b.rel,
+        t, m: mat(t), depth: t, rise: b.rise, ang: b.body.getAngle(), h: 0, v: 0,
+        host: null, lx: 0, ly: 0, lvx: 0, lvy: 0, sz: rpx * b.rel, bin: 0 });
+    }
+    if (frees.length > FREE_MAX) {
+      let k = 0;
+      while (k < frees.length && (frees[k].host || frees[k].stage > 0)) k++;
+      if (k < frees.length) frees.splice(k, 1);
+    }
+  }
+
+  // Burst spray: film droplets fly outward; the collapsing cavity also fires one jet drop straight up
+  // (smaller bubbles throw a faster jet).
+  function rain(x, y, E, rpx, sN, jet) {
+    if (jet && E > 0.01 && drops.length < DROP_MAX) {
+      const a = Math.random() * TAU, sp = 5 + 10 * Math.random();
+      drops.push({ x, y, z: rpx * 0.3, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        vz: (200 + 170 * Math.random()) * (1.25 - 0.8 * sN) * (0.6 + Math.sqrt(E)),
+        rd: 2.2 + Math.random() * 1.2, out: false, age: 0, os: 1, life: 4 });
+    }
+    const n = Math.min(14, Math.floor(E * 14 + Math.random())), s = 0.5 + Math.sqrt(E);
+    for (let i = 0; i < n && drops.length < DROP_MAX; i++) {
+      const a = Math.random() * TAU, g = Math.random();
+      const mult = g < 0.14 ? 2.8 : g < 0.5 ? 1.2 : 0.5;
+      const sp = (30 + 90 * Math.random()) * s * mult;
+      drops.push({ x: x + Math.cos(a) * rpx * 0.3, y: y + Math.sin(a) * rpx * 0.3, z: rpx * 0.4,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, vz: (90 + 220 * Math.random()) * s * Math.pow(mult, 0.6),
+        rd: 0.9 + Math.random() * 1.6, out: false, age: 0, os: 1, life: 4 });
+    }
+  }
+
+  function doBurst(b, p, rM) {
+    const x = p.x * PPM, y = -p.y * PPM, rpx = rM * PPM, t = Math.min(1, b.age / b.rise);
+    const mode = b.mode || (b.punc ? 'drop' : (b.age < b.rise ? 'deep' : (b.broke ? 'break' : 'surface')));
+    const cf = b.kind === 1 ? 1.35 : b.kind === 2 ? 1.6 : 1;
+    let E = b.size * b.size * cf * P.power;
+    if (b.age < b.rise) E *= t * t * t;
+    if (mode === 'break') E *= 0.35; else if (mode === 'drop') E *= 0.85; else if (mode === 'implode') E *= 0.12;
+
+    if (mode === 'implode') {                                    // collapse inward, leaving a little puff of microbubbles
+      const dots = [];
+      for (let i = 0; i < 8; i++) dots.push({ a: Math.random() * TAU, s: 0.6 + Math.random() });
+      pops.push({ x, y, r: rpx, t: 0, dur: 0.5, a: 0.7, kind: 'imp', dots });
+    } else {
+      const fr = (mode === 'surface' || mode === 'drop') ? Array.from({ length: 4 + ((Math.random() * 4) | 0) }, () => Math.random() * TAU) : null;
+      pops.push({ x, y, r: rpx, t: 0, dur: 0.25, a: mode === 'deep' ? 0.15 + 0.5 * t * t : 0.7, kind: 'ring', fr });
+    }
+    if (E > 0.002) {
+      const A = Math.min(3, 2.2 * Math.sqrt(E));
+      kick(x, y, -A, rpx * 0.9);
+      if (mode !== 'implode') events.push({ t: 0.07 + 0.05 * Math.random(), x, y, amp: 0.6 * A, sig: rpx * 0.5 });
+      if (mode === 'surface' || mode === 'drop' || (mode === 'deep' && t > 0.92)) rain(x, y, E, rpx, b.sN, true);
+    }
+    release(b, x, y, rpx, b.age >= b.rise && mode !== 'implode');
+  }
+
+  /* ---------- the end of life at the meniscus: burst, implode, or absorb the neighbors ---------- */
+  function startFate(b, p, rM) {
+    const r = Math.random();
+    let f = r < FATE_BURST ? 'burst' : r < FATE_BURST + FATE_IMPLODE ? 'implode' : 'absorb';
+    if (f === 'absorb') {
+      const px = p.x * PPM, py = -p.y * PPM, rA = rM * PPM;
+      let n = 0;
+      for (const o of bubbles) {
+        if (o === b || o.fate || o.punc || o.age < o.rise) continue;
+        const q = o.body.getPosition(), dx = q.x * PPM - px, dy = -q.y * PPM - py;
+        const ro = o.size * PPM * (0.3 + 0.7 * Math.min(1, o.age / o.rise)), lim = (rA + ro) * 1.35;
+        if (dx * dx + dy * dy < lim * lim) {
+          o.fate = 'absorbed'; o.absorbedBy = b; o.abT = 0;
+          o.gainRate = (Math.sqrt(b.size * b.size + 0.7 * o.size * o.size) - b.size) / 0.35;
+          if (++n >= 4) break;
+        }
+      }
+      if (n > 0) { b.fate = 'absorb'; b.burstAt = b.age + 0.9; return; }   // swells, then bursts bigger
+      f = Math.random() < 0.5 ? 'burst' : 'implode';
+    }
+    b.fate = f;
+    if (f === 'burst') b.burstAt = b.age;
+  }
+
+  /* ---------- circles absorb circles, then become traps ---------- */
+  const GH = new Int32Array(64 * 64), GN = new Int32Array(FREE_MAX + 64);
+
+  function capture(f, c) {
+    f.host = c; f.lx = f.x - c.x; f.ly = f.y - c.y; f.lvx = f.vx * 0.2; f.lvy = f.vy * 0.2;
+    f.sz = f.r * f.rel; f.bin = f.sz < 3.5 ? 0 : (f.sz < 6 ? 1 : 2);
+    c.members.push(f);
+  }
+
+  // After three growths a circle's boundary closes: squares inside (before and during the growth) and
+  // triangles inside are held there from now on.
+  function becomeTrap(c) {
+    c.stage = 1; c.members = []; c.phase = Math.random() * TAU; traps.push(c);
+    for (const g of frees) {
+      if (g.dead || g.host || g.depth < 1 || (g.kind !== 1 && g.kind !== 2)) continue;
+      const dx = g.x - c.x, dy = g.y - c.y;
+      if (dx * dx + dy * dy < c.r * c.r) capture(g, c);
+    }
+  }
+
+  function absorbPass() {
+    const list = [];
+    for (const f of frees) if (f.kind === 3 && f.stage === 0 && f.depth >= 1) list.push(f);
+    const n = list.length; if (n < 2) return;
+    const CELL = 40, G = Math.min(64, Math.ceil(2 * R / CELL) + 3);
+    GH.fill(-1, 0, G * G);
+    const cellOf = c => [clamp(((c.x + R) / CELL | 0) + 1, 0, G - 1), clamp(((c.y + R) / CELL | 0) + 1, 0, G - 1)];
+    for (let i = 0; i < n; i++) { const q = cellOf(list[i]), k = q[1] * G + q[0]; GN[i] = GH[k]; GH[k] = i; }
+    let merged = false;
+    for (let i = 0; i < n; i++) {
+      const a = list[i]; if (a.dead || a.stage !== 0) continue;
+      const q = cellOf(a);
+      outer:
+      for (let oy = -1; oy <= 1; oy++) {
+        const yy = q[1] + oy; if (yy < 0 || yy >= G) continue;
+        for (let ox = -1; ox <= 1; ox++) {
+          const xx = q[0] + ox; if (xx < 0 || xx >= G) continue;
+          for (let j = GH[yy * G + xx]; j >= 0; j = GN[j]) {
+            if (j === i) continue;
+            const b = list[j]; if (b.dead || b.stage !== 0) continue;
+            const dx = a.x - b.x, dy = a.y - b.y, rr = (a.r + b.r) * 0.9;
+            if (dx * dx + dy * dy < rr * rr) {                      // overlap → absorb and grow (area adds)
+              const A1 = a.r * a.r, A2 = b.r * b.r, S = A1 + A2;
+              a.x = (a.x * A1 + b.x * A2) / S; a.y = (a.y * A1 + b.y * A2) / S;
+              a.vx = (a.vx * A1 + b.vx * A2) / S; a.vy = (a.vy * A1 + b.vy * A2) / S;
+              a.r = Math.sqrt(S); a.gr += 1 + b.gr; b.dead = true; merged = true;
+              if (a.gr >= GROWTHS_TO_TRAP) { becomeTrap(a); break outer; }
+            }
+          }
+        }
+      }
+    }
+    if (merged) frees = frees.filter(f => !f.dead);
+  }
+
+  /* ---------- simulation tick ---------- */
+  function update(dt) {
+    updateEmitters(dt);
+    if (P.f > 45) {
+      burstT -= dt;
+      if (burstT <= 0) { const k = clamp((P.f - 45) / 55, 0, 1); burstT = (2.4 - 2.05 * k) * (0.6 + 0.8 * Math.random()); geyser(); }
+    }
+    updateBoil(dt);
+
+    const Rm = R / PPM, jit = P.jit, wpx = (4 + 2.5 * P.men) * cs, zone = 1.8 * wpx;
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.age += dt;
+      const p = b.body.getPosition();
+      const t = Math.min(1, b.age / b.rise), rM = b.size * (0.3 + 0.7 * t);   // radius grows at a steady rate as it rises
+      if (!b.arr && b.age >= b.rise) { b.arr = true; arrival(b, p, rM); }
+
+      const dpx = Math.hypot(p.x, p.y) * PPM;
+      // reached the meniscus collar: after a short while the bubble starts to die
+      if (b.age >= b.rise && !b.fate && !b.punc && b.burstAt > b.age + 0.05 && dpx + rM * PPM > R - zone) {
+        if (b.menT < 0) b.menT = 0.4 + Math.random() * 2.0;
+        b.menT -= dt;
+        if (b.menT <= 0) startFate(b, p, rM);
+      }
+      if (b.fate === 'implode') {
+        b.imp += dt / 0.45; b.sc = Math.max(0.03, 1 - smooth(Math.min(1, b.imp)));
+        if (b.imp >= 1 && !b.mode) { b.mode = 'implode'; b.burstAt = 0; }
+      } else if (b.fate === 'absorbed') {
+        const A = b.absorbedBy;
+        if (!A || A.gone) { b.fate = null; b.sc = 1; b.absorbedBy = null; }
+        else {
+          b.abT += dt / 0.35; b.sc = Math.max(0.03, 1 - smooth(Math.min(1, b.abT)));
+          A.size = Math.min(1.1, A.size + b.gainRate * dt);
+          const q = A.body.getPosition(), dx = q.x - p.x, dy = q.y - p.y, dd = Math.hypot(dx, dy) || 1, m = b.body.getMass();
+          b.body.applyLinearImpulse(Vec2(m * dx / dd * 0.6, m * dy / dd * 0.6), b.body.getWorldCenter(), true);
+          if (b.abT >= 1) {                                       // swallowed: contents are accepted by the surface
+            release(b, p.x * PPM, -p.y * PPM, rM * PPM, false);
+            world.destroyBody(b.body); b.gone = true;
+            bubbles[i] = bubbles[bubbles.length - 1]; bubbles.pop();
+            continue;
+          }
+        }
+      }
+      if (b.age > b.burstAt) {
+        doBurst(b, p, rM);
+        world.destroyBody(b.body); b.gone = true;
+        bubbles[i] = bubbles[bubbles.length - 1]; bubbles.pop();
+        continue;
+      }
+      b.fx.getShape().m_radius = Math.max(0.02, rM * b.sc);
+      const m = b.body.getMass(), d = Math.hypot(p.x, p.y) || 1, q = d / Rm;
+      // meniscus: the surface curves down toward the wall, so surface bubbles slide outward and collect there
+      const env = Math.min(1, Math.exp(-(R * 0.985 - dpx) / wpx));
+      const outv = 0.04 * q + (b.age >= b.rise ? MEN_BUB * P.men * env : 0);
+      b.body.applyLinearImpulse(
+        Vec2(m * ((Math.random() - 0.5) * 2 * jit + outv * p.x / d), m * ((Math.random() - 0.5) * 2 * jit + outv * p.y / d)),
+        b.body.getWorldCenter(), true);
+    }
+
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]; ev.t -= dt;
+      if (ev.t <= 0) { kick(ev.x, ev.y, ev.amp, ev.sig); events.splice(i, 1); }
+    }
+
+    // rain: droplets that leave the glass get their own speed and lifetime, then fade
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const q = drops[i], ts = q.out ? q.os : 1;
+      q.x += q.vx * dt * ts; q.y += q.vy * dt * ts; q.vz -= GRAV * dt * ts; q.z += q.vz * dt * ts;
+      if (!q.out && q.x * q.x + q.y * q.y > R * R) {
+        q.out = true; q.age = 0;
+        const r = Math.random();
+        q.os = r < 0.30 ? 0.02 + 0.06 * Math.random() : r < 0.70 ? 0.10 + 0.35 * Math.random() : 0.55 + 0.9 * Math.random();
+        q.life = r < 0.30 ? 2.5 + 2.5 * Math.random() : r < 0.70 ? 1.6 + 2.0 * Math.random() : 0.8 + 1.4 * Math.random();
+      }
+      if (q.out) { q.age += dt; if (q.age > q.life || (q.z <= 0 && q.vz < 0)) drops.splice(i, 1); continue; }
+      if (q.z <= 0 && q.vz < 0) {
+        drops.splice(i, 1);
+        kick(q.x, q.y, -0.18 * q.rd * (0.7 + 0.6 * Math.random()), q.rd * 1.4);
+        for (const b of bubbles) {
+          if (b.punc || b.age < b.rise * 0.85) continue;
+          const p = b.body.getPosition(), dx = p.x * PPM - q.x, dy = -p.y * PPM - q.y;
+          const rr = b.size * PPM * (0.3 + 0.7 * Math.min(1, b.age / b.rise)) * b.sc + q.rd;
+          if (dx * dx + dy * dy < rr * rr) { if (Math.random() < 0.75) { b.punc = true; b.burstAt = 0; } break; }
+        }
+      }
+    }
+
+    if (++frameN % 3 === 0) absorbPass();
+
+    // floating shapes and circles ride the surface: slide down wave slopes, bob, spin, drift down the meniscus
+    for (const f of frees) {
+      f.depth = Math.min(1, f.depth + dt / f.rise);
+      if (FREED_KEEP_MATURING && f.kind !== 3) { f.t = Math.min(1, f.t + dt / f.rise); f.m = mat(f.t); }
+      if (f.host) continue;
+      if (f.depth < 1) {
+        const dmp = 1 / (1 + dt * P.damp);
+        f.vx = f.vx * dmp + (Math.random() - 0.5) * 2 * jit * 4;
+        f.vy = f.vy * dmp + (Math.random() - 0.5) * 2 * jit * 4;
+      } else {
+        const gi = Math.floor((f.x + R) / cs), gj = Math.floor((f.y + R) / cs);
+        if (gi > 0 && gi < N - 1 && gj > 0 && gj < N - 1) {
+          const idx = gj * N + gi;
+          const ex = hh[idx + 1] - hh[idx - 1], ey = hh[idx + N] - hh[idx - N];
+          f.vx -= ex * FLOAT_GAIN * dt; f.vy -= ey * FLOAT_GAIN * dt;
+          f.ang += (ex - ey) * 1.5 * dt;
+          f.h = hh[idx]; f.v = vv[idx];
+        }
+        const dd = Math.hypot(f.x, f.y) || 1;
+        const env = Math.min(1, Math.exp(-(R * 0.985 - dd) / wpx)), o = MEN_FLT * P.men * env;
+        f.vx += f.x / dd * o * dt; f.vy += f.y / dd * o * dt;
+        const dmp = Math.exp(-dt * 2.2); f.vx *= dmp; f.vy *= dmp;
+      }
+      f.x += f.vx * dt; f.y += f.vy * dt;
+      const d = Math.hypot(f.x, f.y), lim = R - f.r - 1;
+      if (d > lim) { f.x *= lim / d; f.y *= lim / d; f.vx *= -0.3; f.vy *= -0.3; }
+
+      // loose squares and triangles meet the traps (circles affect nothing else)
+      if (f.kind !== 3 && f.depth >= 1 && traps.length) {
+        for (const c of traps) {
+          const dx = f.x - c.x, dy = f.y - c.y, d2 = dx * dx + dy * dy;
+          if (f.kind === 1) {
+            if (d2 < c.r * c.r) { capture(f, c); break; }          // a square that crosses the boundary stays in
+          } else {
+            const lm = c.r + f.sz * 0.6;                           // outside triangles are deflected
+            if (d2 < lm * lm) {
+              const dd = Math.sqrt(d2) || 1, nx = dx / dd, ny = dy / dd;
+              f.x = c.x + nx * lm; f.y = c.y + ny * lm;
+              const vr = f.vx * nx + f.vy * ny;
+              if (vr < 0) { f.vx -= 1.6 * vr * nx; f.vy -= 1.6 * vr * ny; }
+            }
+          }
+        }
+      }
+    }
+
+    // prisoners: ride along with their circle and gather by size (they may overlap freely)
+    for (const c of traps) {
+      c.phase += dt * 0.05;
+      for (const m of c.members) {
+        const a = c.phase + m.bin * TAU / 3, tx = Math.cos(a) * c.r * 0.42, ty = Math.sin(a) * c.r * 0.42;
+        m.lvx += ((tx - m.lx) * CLUSTER_K - m.lvx * 4 + (Math.random() - 0.5) * jit * 30) * dt;
+        m.lvy += ((ty - m.ly) * CLUSTER_K - m.lvy * 4 + (Math.random() - 0.5) * jit * 30) * dt;
+        m.lx += m.lvx * dt; m.ly += m.lvy * dt;
+        const dd = Math.hypot(m.lx, m.ly), lim = Math.max(1, c.r - m.sz * 0.7);
+        if (dd > lim) { m.lx *= lim / dd; m.ly *= lim / dd; }
+        m.x = c.x + m.lx; m.y = c.y + m.ly; m.h = c.h; m.v = c.v; m.ang += dt * 0.3;
+      }
+    }
+
+    for (let i = pops.length - 1; i >= 0; i--) { pops[i].t += dt; if (pops[i].t > pops[i].dur) pops.splice(i, 1); }
+
+    acc += dt;
+    while (acc >= STEP) {
+      for (const b of bubbles) b.body.setLinearDamping(P.damp);
+      world.step(STEP, 8, 3);
+      acc -= STEP;
+    }
+  }
+
+  /* ---------- main drawing (world px, origin = circle center) ---------- */
+  function polyPath(kind, x, y, sz, ang) {
+    const n = kind === 1 ? 4 : 3, a0 = kind === 1 ? ang + Math.PI / 4 : ang - Math.PI / 2;
+    for (let i = 0; i < n; i++) {
+      const a = a0 + i * TAU / n, px = x + Math.cos(a) * sz, py = y - Math.sin(a) * sz;
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function drawShape(kind, x, y, rpx, rel, ang, m, alpha) {
+    const lw = 1 / Math.sqrt(cam.z), ink = TH.ink;
+    const full = rpx * rel, dotR = Math.max(0.8, rpx * 0.07), sz = dotR + (full - dotR) * m, blur = 1 - m;
+    if (blur > 0.02) {
+      ctx.beginPath(); ctx.arc(x, y, dotR + sz * 0.9 * blur + 1, 0, TAU);
+      ctx.fillStyle = `rgba(${ink},${(0.22 * blur * alpha).toFixed(3)})`; ctx.fill();
+    }
+    ctx.beginPath(); polyPath(kind, x, y, sz, ang);
+    const fillA = blur * blur * 0.9 * alpha;
+    if (fillA > 0.01) { ctx.fillStyle = `rgba(${ink},${fillA.toFixed(3)})`; ctx.fill(); }
+    if (blur > 0.05) { ctx.lineWidth = (1 + 4 * blur) * lw; ctx.strokeStyle = `rgba(${ink},${(0.18 * blur * alpha).toFixed(3)})`; ctx.stroke(); }
+    ctx.lineWidth = lw; ctx.lineJoin = 'miter';
+    ctx.strokeStyle = `rgba(${ink},${((0.35 + 0.65 * m) * alpha).toFixed(3)})`; ctx.stroke();
+  }
+
+  const bobR = f => f.r * (1 + clamp(f.h * 0.18 + f.v * 0.25, -0.35, 0.45));
+
+  function drawAxes() {
+    const Z = cam.z, vx0 = cam.x - VX / Z, vx1 = cam.x + (W - VX) / Z, vy0 = cam.y - VY / Z, vy1 = cam.y + (H - VY) / Z;
+    const step = Z >= 4 ? 10 : Z >= 1.5 ? 25 : Z >= 0.7 ? 50 : 100;
+    ctx.save();
+    ctx.strokeStyle = TH.axes; ctx.fillStyle = TH.axT; ctx.lineWidth = 1 / Z; ctx.font = `${10 / Z}px system-ui`;
+    ctx.beginPath(); ctx.moveTo(vx0, 0); ctx.lineTo(vx1, 0); ctx.moveTo(0, vy0); ctx.lineTo(0, vy1); ctx.stroke();
+    ctx.beginPath();
+    for (let k = Math.ceil(vx0 / step); k <= Math.floor(vx1 / step); k++) {
+      const x = k * step; ctx.moveTo(x, -4 / Z); ctx.lineTo(x, 4 / Z);
+      if (k && k % 2 === 0) ctx.fillText(x, x - 8 / Z, 16 / Z);
+    }
+    for (let k = Math.ceil(vy0 / step); k <= Math.floor(vy1 / step); k++) {
+      const y = k * step; ctx.moveTo(-4 / Z, y); ctx.lineTo(4 / Z, y);
+      if (k && k % 2 === 0) ctx.fillText(-y, 8 / Z, y + 3 / Z);
+    }
+    ctx.stroke();
+    ctx.fillText('x', vx1 - 14 / Z, -8 / Z); ctx.fillText('y', 8 / Z, vy0 + 12 / Z);
+    ctx.fillStyle = TH.axT; ctx.beginPath(); ctx.arc(0, 0, 2.5 / Z, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+
+  // Depth without lines: a soft dark core, light gathering on the glass wall, and a near-wall reflection.
+  // The deep layer shifts less than the surface when you pan (parallax).
+  function drawDepth(a) {
+    if (a < 0.02) return;
+    ctx.save(); ctx.globalAlpha = a;
+    const px = cam.x * 0.55, py = cam.y * 0.55, core = TH.core;
+    let g = ctx.createRadialGradient(px, py, 0, px, py, R * 0.95);
+    g.addColorStop(0, `rgba(${core},0.55)`); g.addColorStop(0.45, `rgba(${core},0.24)`); g.addColorStop(1, `rgba(${core},0)`);
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    g = ctx.createRadialGradient(0, 0, R * 0.55, 0, 0, R);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.7, `rgba(255,255,255,${dark ? 0.05 : 0.14})`);
+    g.addColorStop(1, `rgba(255,255,255,${dark ? 0.14 : 0.30})`);
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    g = ctx.createRadialGradient(-R * 0.55, -R * 0.55, 0, -R * 0.55, -R * 0.55, R * 0.95);
+    g.addColorStop(0, `rgba(255,255,255,${dark ? 0.10 : 0.20})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    ctx.restore();
+  }
+
+  function drawWallBubbles(a) {
+    if (a < 0.02 || !wallB.length) return;
+    const sq = Math.sqrt(cam.z);
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.beginPath();
+      for (const b of wallB) {
+        if ((b.d < 0.4) !== (pass === 0)) continue;
+        const k = 1 / (1 + DEPTH_K * b.d), rr = R * k, par = 0.6 * (1 - k);
+        const x = Math.cos(b.ang) * rr + cam.x * par, y = Math.sin(b.ang) * rr + cam.y * par;
+        const r = Math.max(0.5, b.sz * (0.25 + 0.75 * k));
+        ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU);
+      }
+      ctx.fillStyle = `rgba(255,255,255,${(a * (pass ? 0.12 : 0.22)).toFixed(3)})`; ctx.fill();
+      ctx.strokeStyle = `rgba(${TH.bub},${(a * (pass ? 0.4 : 0.85)).toFixed(3)})`; ctx.lineWidth = 0.9 / sq; ctx.stroke();
+    }
+  }
+
+  function drawBoilFoam(a) {
+    if (!boils.length || a < 0.05) return;
+    const sq = Math.sqrt(cam.z);
+    ctx.beginPath();
+    for (const b of boils) {
+      const env = Math.sin(Math.PI * Math.min(1, b.t / b.life)), n = Math.floor(10 + 22 * env);
+      for (let i = 0; i < n; i++) {
+        const ang = Math.random() * TAU, rr = b.rad * 1.2 * Math.sqrt(Math.random()), r = 0.8 + Math.random() * 1.8;
+        const x = b.x + Math.cos(ang) * rr, y = b.y + Math.sin(ang) * rr;
+        ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU);
+      }
+    }
+    ctx.fillStyle = `rgba(255,255,255,${(0.55 * a).toFixed(3)})`; ctx.fill();
+    ctx.strokeStyle = `rgba(${TH.bub},${(0.3 * a).toFixed(3)})`; ctx.lineWidth = 0.7 / sq; ctx.stroke();
+  }
+
+  function drawBubbles(surfacePass) {
+    const sq = Math.sqrt(cam.z), fillA = dark ? 0.10 : 0.30;
+    for (const b of bubbles) {
+      const onSurf = b.age >= b.rise;
+      if (onSurf !== surfacePass) continue;
+      const p = b.body.getPosition(), x = p.x * PPM, y = -p.y * PPM;
+      const t2 = Math.min(1, b.age / b.rise);
+      const r = Math.max(0.5, Math.max(0.8, b.size * PPM * (0.3 + 0.7 * t2)) * b.sc);
+      const T = onSurf ? Math.max(0, 1 - (b.age - b.rise) / b.life) : 1;       // the film thins as it ages
+      const a = onSurf ? 0.7 + 0.25 * T : 0.18 + 0.5 * t2;
+      let rx = r, ry = r;
+      if (b.fate === 'implode') { const w = 0.14 * Math.sin(b.imp * 20) * (1 - Math.min(1, b.imp)); rx = r * (1 + w); ry = r * (1 - w); }
+      if (b.fate === 'absorbed' && b.absorbedBy && !b.absorbedBy.gone) {       // film neck stretching toward the absorber
+        const q = b.absorbedBy.body.getPosition();
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(q.x * PPM, -q.y * PPM);
+        ctx.lineWidth = Math.max(0.6, r * 0.5) / sq; ctx.strokeStyle = `rgba(${TH.bub},${(0.35 * (1 - b.abT)).toFixed(3)})`; ctx.stroke();
+      }
+      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(a * fillA).toFixed(3)})`; ctx.fill();
+      ctx.strokeStyle = `rgba(${TH.bub},${(a * 0.85).toFixed(3)})`;
+      ctx.lineWidth = ((onSurf ? 1.2 : 0.8) * (b.fate === 'absorb' ? 1.7 : 1)) / sq; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.35, Math.max(0.5, r * 0.22), 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(a * 0.9).toFixed(3)})`; ctx.fill();
+      if (b.kind) drawShape(b.kind, x, y, r, b.rel, b.body.getAngle(), onSurf ? 1 : mat(t2), 1);
+    }
+  }
+
+  function drawPops() {
+    const sq = Math.sqrt(cam.z);
+    for (const q of pops) {
+      const k = q.t / q.dur;
+      if (q.kind === 'imp') {
+        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.5, q.r * (1 - 0.8 * k)), 0, TAU);
+        ctx.strokeStyle = `rgba(${TH.bub},${(q.a * (1 - k)).toFixed(3)})`; ctx.lineWidth = 1 / sq; ctx.stroke();
+        ctx.beginPath();
+        for (const d of q.dots) {
+          const rr = q.r * 0.3 + q.r * 1.1 * d.s * k;
+          ctx.moveTo(q.x + Math.cos(d.a) * rr + 0.9, q.y + Math.sin(d.a) * rr);
+          ctx.arc(q.x + Math.cos(d.a) * rr, q.y + Math.sin(d.a) * rr, 0.9, 0, TAU);
+        }
+        ctx.fillStyle = `rgba(255,255,255,${(0.7 * (1 - k)).toFixed(3)})`; ctx.fill();
+      } else {
+        ctx.beginPath(); ctx.arc(q.x, q.y, q.r * (1 + 0.8 * k), 0, TAU);
+        ctx.strokeStyle = `rgba(${TH.bub},${(q.a * (1 - k)).toFixed(3)})`; ctx.lineWidth = 1 / sq; ctx.stroke();
+        if (q.fr) {                                                   // torn-film fragments flying outward
+          ctx.beginPath();
+          for (const a of q.fr) {
+            const r0 = q.r * (0.8 + 1.2 * k), r1 = r0 + q.r * 0.5 * (1 - k) + 2;
+            ctx.moveTo(q.x + Math.cos(a) * r0, q.y + Math.sin(a) * r0); ctx.lineTo(q.x + Math.cos(a) * r1, q.y + Math.sin(a) * r1);
+          }
+          ctx.strokeStyle = `rgba(${TH.bub},${(0.7 * (1 - k)).toFixed(3)})`; ctx.lineWidth = 1 / sq; ctx.stroke();
+        }
+      }
+    }
+  }
+
+  function drawLiquid() {
+    const dk = (P.d - 1) * 2, f = 1 - dk * 0.22, sq = Math.sqrt(cam.z), inv = 1 - surfT;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.clip();
+
+    // the glass seen straight down: dark far below, lighter toward the rim
+    let g = ctx.createRadialGradient(cam.x * 0.55, cam.y * 0.55, 0, cam.x * 0.55, cam.y * 0.55, R * 1.3);
+    g.addColorStop(0, rgbS(TH.deep[0], f)); g.addColorStop(0.25, rgbS(TH.deep[1], f));
+    g.addColorStop(0.6, rgbS(TH.deep[2], f)); g.addColorStop(1, rgbS(TH.deep[3], f));
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    drawDepth(0.25 + 0.75 * inv);
+    drawWallBubbles(0.25 + 0.75 * inv);
+
+    if (surfT > 0.01) {
+      g = ctx.createRadialGradient(0, 0, R * 0.05, 0, 0, R);
+      g.addColorStop(0, rgbS(TH.liq[0], f)); g.addColorStop(0.75, rgbS(TH.liq[1], f)); g.addColorStop(1, rgbS(TH.liq[2], f));
+      ctx.globalAlpha = surfT * 0.9; ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+      ctx.globalAlpha = surfT;
+      for (let i = 0; i < 5; i++) {
+        const cx = Math.cos(simT * 0.15 + i * 1.3) * R * 0.45, cy = Math.sin(simT * 0.12 + i * 2.1) * R * 0.45;
+        const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.35);
+        cg.addColorStop(0, 'rgba(255,255,255,.10)'); cg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = cg; ctx.fillRect(cx - R * 0.35, cy - R * 0.35, R * 0.7, R * 0.7);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    for (const fr of frees) if (fr.depth < 1) drawShape(fr.kind, fr.x, fr.y, fr.r, fr.rel, fr.ang, fr.m, 0.45 + 0.55 * fr.depth);
+    drawBubbles(false);
+
+    if (surfT > 0.01) {
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.globalAlpha = surfT; ctx.drawImage(off, -R, -R, 2 * R, 2 * R); ctx.globalAlpha = 1;
+    }
+    drawBoilFoam(surfT);
+    drawBubbles(true);
+
+    // circles: loose ones thin, traps heavier
+    ctx.beginPath();
+    for (const fr of frees) {
+      if (fr.kind === 3 && fr.stage === 0) { const r = bobR(fr); ctx.moveTo(fr.x + r, fr.y); ctx.arc(fr.x, fr.y, r, 0, TAU); }
+    }
+    ctx.lineWidth = 1 / sq; ctx.strokeStyle = `rgba(${TH.ink},.9)`; ctx.stroke();
+    for (const c of traps) {
+      ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, TAU);
+      ctx.fillStyle = `rgba(${TH.ink},0.06)`; ctx.fill();
+      ctx.lineWidth = 1.9 / sq; ctx.strokeStyle = `rgba(${TH.ink},.9)`; ctx.stroke();
+    }
+    // shapes (loose and imprisoned): crisp ones in one batch, the rest individually
+    ctx.beginPath();
+    for (const fr of frees) {
+      if (fr.kind !== 3 && fr.depth >= 1 && fr.m >= 0.985) polyPath(fr.kind, fr.x, fr.y, bobR(fr) * fr.rel, fr.ang);
+    }
+    ctx.lineWidth = 1 / sq; ctx.lineJoin = 'miter'; ctx.strokeStyle = `rgba(${TH.ink},.9)`; ctx.stroke();
+    for (const fr of frees) if (fr.kind !== 3 && fr.depth >= 1 && fr.m < 0.985) drawShape(fr.kind, fr.x, fr.y, bobR(fr), fr.rel, fr.ang, fr.m, 1);
+
+    drawPops();
+    // soft light gathering where the meniscus climbs the wall (a gradient, not a line)
+    g = ctx.createRadialGradient(0, 0, R - 16, 0, 0, R);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, `rgba(255,255,255,${(0.08 + 0.2 * surfT).toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(0, 0, R + 1.5, 0, TAU); ctx.strokeStyle = TH.rim; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, R + 7, 0, TAU); ctx.strokeStyle = TH.rim2; ctx.lineWidth = 1; ctx.stroke();
+  }
+
+  function drawDrops() {
+    const sq = Math.sqrt(cam.z);
+    for (const q of drops) {
+      const fade = q.out ? clamp((q.life - q.age) / (q.life * 0.45), 0, 1) : 1, sc2 = 1 + q.z / 150;
+      if (!q.out) {
+        ctx.beginPath(); ctx.arc(q.x, q.y, q.rd * 0.9, 0, TAU);
+        ctx.fillStyle = `rgba(${TH.shade},${(0.2 * Math.max(0, 1 - q.z / 220)).toFixed(3)})`; ctx.fill();
+      }
+      ctx.beginPath(); ctx.arc(q.x, q.y - q.z * 0.15, q.rd * sc2, 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(0.6 * fade).toFixed(3)})`; ctx.fill();
+      ctx.strokeStyle = `rgba(${TH.bub},${(0.8 * fade).toFixed(3)})`; ctx.lineWidth = 0.8 / sq; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x - q.rd * 0.3 * sc2, q.y - q.z * 0.15 - q.rd * 0.3 * sc2, Math.max(0.4, q.rd * 0.3), 0, TAU);
+      ctx.fillStyle = `rgba(255,255,255,${(0.95 * fade).toFixed(3)})`; ctx.fill();
+    }
+  }
+
+  /* ---------- side view: a vertical slice of the same tube ---------- */
+  function drawSide() {
+    const c = sctx;
+    c.setTransform(DPR, 0, 0, DPR, 0, 0);
+    c.fillStyle = TH.sideBg; c.fillRect(0, 0, SIDE_W, H);
+    const sy = Math.round(H * 0.28), cx = SIDE_W / 2, tubeW = SIDE_W * 0.6, half = tubeW / 2;
+    const kS = tubeW / (2 * R), depthPx = H - sy - 8, kZ = Math.max(0.2, (sy - 26) / 320);
+    const f = 1 - (P.d - 1) * 2 * 0.22;
+
+    const lg = c.createLinearGradient(0, sy, 0, H);
+    lg.addColorStop(0, rgbS(TH.liq[1], f, 0.95)); lg.addColorStop(1, rgbS(TH.liq[2], f, 0));
+    c.fillStyle = lg; c.fillRect(cx - half, sy, tubeW, depthPx + 8);
+    const wg = c.createLinearGradient(0, sy - 46, 0, H);
+    wg.addColorStop(0, TH.rim); wg.addColorStop(1, 'rgba(128,128,128,0)');
+    c.strokeStyle = wg; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(cx - half, sy - 46); c.lineTo(cx - half, H); c.moveTo(cx + half, sy - 46); c.lineTo(cx + half, H); c.stroke();
+
+    for (let pass = 0; pass < 2; pass++) {
+      c.beginPath();
+      for (const b of wallB) {
+        if ((b.d < 0.4) !== (pass === 0)) continue;
+        const x = cx + Math.cos(b.ang) * half * 0.94, y = sy + b.d * depthPx, r = Math.max(0.6, b.sz * 0.5 * (1 - b.d * 0.5));
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      }
+      c.strokeStyle = `rgba(${TH.bub},${pass ? 0.3 : 0.7})`; c.lineWidth = 0.9; c.stroke();
+    }
+    for (let k = 0; k < 3; k++) {
+      c.beginPath();
+      for (const b of bubbles) {
+        const t = Math.min(1, b.age / b.rise), kb = t >= 1 ? 2 : (t < 0.5 ? 0 : 1);
+        if (kb !== k) continue;
+        const p = b.body.getPosition();
+        const r = Math.max(0.9, b.size * PPM * (0.3 + 0.7 * t) * b.sc * kS * 1.1);
+        const x = cx + p.x * PPM * kS, y = t >= 1 ? sy - r * 0.4 : sy + (1 - t) * 0.45 * depthPx;
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      }
+      c.strokeStyle = `rgba(${TH.bub},${[0.3, 0.55, 0.9][k]})`; c.lineWidth = 1; c.stroke();
+    }
+    c.beginPath();
+    const row = (N >> 1) * N;
+    for (let i = 2; i < N - 2; i += 2) {
+      if (!mask[row + i]) continue;
+      const v = hh[row + i] + (surfT > 0.01 ? dome[row + i] : rimS[row + i]);
+      c.lineTo(cx - half + (i + 0.5) / N * tubeW, sy - v * 3);
+    }
+    c.strokeStyle = TH.rim; c.lineWidth = 1.5; c.stroke();
+    for (let pass = 0; pass < 2; pass++) {
+      c.beginPath();
+      for (const q of drops) {
+        if (q.out !== (pass === 1)) continue;
+        const x = cx + q.x * kS, y = sy - q.z * kZ, r = Math.max(0.9, q.rd * 0.7);
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      }
+      c.fillStyle = `rgba(${TH.ink},${pass ? 0.35 : 0.75})`; c.fill();
+    }
+    c.fillStyle = TH.axT; c.font = '10px system-ui'; c.textAlign = 'center';
+    c.fillText('side view', SIDE_W / 2, 14); c.textAlign = 'start';
+    c.strokeStyle = TH.rim2; c.lineWidth = 1; c.strokeRect(0.5, 0.5, SIDE_W - 1, H - 1);
+  }
+
+  /* ---------- frame ---------- */
+
+  /* ---------- loop engine: observe (waves) > interpret (doubt) > feel > act (fizz) ---------- */
+  function engReset() { E.a = [E.k, E.k]; E.th = [...E.t0]; E.hist = [[], []]; E.T = 0; E.obs = [0, 0]; E.drive = [Math.max(.15, E.k), Math.max(.15, E.k)]; }
+  function engKick(x) { return E.on ? 1 - E.th[x < 0 ? 0 : 1] * .8 : 1; }   // doubt trims how hard arrivals ripple the surface
+  function engObserve() {
+    const s = [0, 0], n = [0, 0];
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = j * N + i; if (!mask[q]) continue; const h = i < N / 2 ? 0 : 1; s[h] += Math.abs(vv[q]); n[h]++; }
+    return s.map((v, h) => Math.tanh(E.sens * v / (n[h] || 1)));
+  }
+  function engPass() {
+    const o = engObserve(), act = [0, 0]; E.obs = o;
+    for (let i = 0; i < 2; i++) {
+      const g = Math.sign(E.L[i] || 1) * Math.pow(Math.abs(E.L[i]), .25);
+      let v = .5 * E.a[i] + E.c * E.a[1 - i] + o[i];
+      for (let q = 0; q < 4; q++) { v *= g; if (q == 1) v = Math.sign(v) * Math.max(0, Math.abs(v) - E.th[i]); }
+      act[i] = v;
+    }
+    E.a = act.map(Math.tanh);
+    for (let i = 0; i < 2; i++) {
+      E.th[i] = Math.min(E.t0[i], Math.max(E.fl, E.th[i] - E.eta * Math.abs(act[i]) + E.rho));
+      E.hist[i].push({ a: E.a[i], th: E.th[i] }); if (E.hist[i].length > 60) E.hist[i].shift();
+      E.drive[i] = Math.max(.15, Math.min(1, Math.abs(E.a[i])));
+    }
+    engHud();
+  }
+  function engineStep(dt) { if (!E.on) { E.drive = [1, 1]; return; } E.T += dt; if (E.T >= 1) { E.T -= 1; engPass(); } }
+  function engHud() {
+    const c = $('engc'); if (!c) return;
+    const x = c.getContext('2d'), W = c.width, H = c.height, col = getComputedStyle(document.body).color, txt = [];
+    x.clearRect(0, 0, W, H); x.strokeStyle = col; x.lineWidth = 1; x.globalAlpha = .25; x.beginPath(); x.moveTo(0, H / 2); x.lineTo(W, H / 2); x.stroke();
+    for (let i = 0; i < 2; i++) {
+      const h = E.hist[i]; x.globalAlpha = i ? .5 : 1; x.lineWidth = 2;
+      [['a', []], ['th', [4, 4]]].forEach(([k, d]) => { x.setLineDash(d); x.beginPath(); h.forEach((p, n) => { const X = n * W / 59, Y = H / 2 - p[k] * (H / 2 - 4); n ? x.lineTo(X, Y) : x.moveTo(X, Y); }); x.stroke(); });
+      x.setLineDash([]);
+      let f = 0, m = 0; for (let n = 5; n < h.length; n++) { m++; const a = Math.abs(h[n].a); if (a >= .25 && a <= .85 && Math.abs(h[n].a - h[n - 5].a) < .05) f++; }
+      txt.push(`P${i + 1}: amp ${E.a[i].toFixed(2)} · doubt ${E.th[i].toFixed(2)} · sees ${E.obs[i].toFixed(2)} · flow ${m ? Math.round(100 * f / m) : 0}%`);
+    }
+    x.globalAlpha = 1; $('engs').innerHTML = txt.join('<br>');
+  }
+  [['Loop gain 1', -2, 2, .05, v => E.L[0] = v, () => E.L[0]], ['Loop gain 2', -2, 2, .05, v => E.L[1] = v, () => E.L[1]],
+   ['Coupling', 0, 1, .01, v => E.c = v, () => E.c], ['Doubt start', 0, .6, .01, v => { E.t0 = [v, v]; engReset(); }, () => E.t0[0]],
+   ['Doubt floor', 0, .5, .01, v => E.fl = v, () => E.fl], ['Action cuts doubt', 0, 1, .01, v => E.eta = v, () => E.eta],
+   ['Wave sensitivity', 1, 30, .5, v => E.sens = v, () => E.sens], ['First action', 0, 1, .01, v => { E.k = v; engReset(); }, () => E.k]
+  ].forEach(([t, mn, mx, st, set, get]) => {
+    const d = document.createElement('div'); d.className = 'row';
+    d.innerHTML = `<label>${t} <b></b></label><input type="range" min="${mn}" max="${mx}" step="${st}" value="${get()}">`;
+    const b = d.querySelector('b'), i = d.querySelector('input'); b.textContent = (+i.value).toFixed(2);
+    i.oninput = () => { set(+i.value); b.textContent = (+i.value).toFixed(2); };
+    $('engsl').appendChild(d);
+  });
+  $('eng').onclick = e => { E.on = !E.on; e.target.textContent = 'Engine: ' + (E.on ? 'on' : 'off'); if (E.on) engReset(); };
+  $('engr').onclick = engReset;
+  engReset();
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (dt > 0) fps += (1 / dt - fps) * 0.05;
+    readParams();
+    const k = 1 - Math.exp(-dt * 12), lim = R * 1.3;
+    cam.tx = clamp(cam.tx, -lim, lim); cam.ty = clamp(cam.ty, -lim, lim);
+    cam.z += (cam.tz - cam.z) * k; cam.x += (cam.tx - cam.x) * k; cam.y += (cam.ty - cam.y) * k;
+    surfT += ((surfOn ? 1 : 0) - surfT) * (1 - Math.exp(-dt * 6));
+
+    if (!paused) { simT += dt; engineStep(dt); update(dt); updateWall(dt); stepWaves(); }
+    if (surfT > 0.01) { computeDome(); renderSurface(); }
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = TH.bg; ctx.fillRect(0, 0, W, H);
+    ctx.setTransform(DPR * cam.z, 0, 0, DPR * cam.z, DPR * (VX - cam.x * cam.z), DPR * (VY - cam.y * cam.z));
+    drawLiquid(); drawAxes(); drawDrops();
+    if (paused) { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.fillStyle = TH.axT; ctx.font = '12px system-ui'; ctx.fillText('PAUSED', VX - 24, 24); }
+    drawSide();
+
+    let loose = 0;
+    for (const f of frees) if (f.kind === 3 && f.stage === 0) loose++;
+    $('stats').innerHTML = `bubbles ${bubbles.length}/${MAX} · rain ${drops.length} · boils ${boils.length}<br>` +
+      `floating ${frees.length}/${FREE_MAX} · circles ${loose} · traps ${traps.length}<br>` +
+      `zoom ×${cam.z.toFixed(2)} · ${Math.round(fps)} fps`;
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------- setup ---------- */
+  function resize() {
+    DPR = window.devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+    cv.width = W * DPR; cv.height = H * DPR; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    sc.width = SIDE_W * DPR; sc.height = H * DPR; sc.style.width = SIDE_W + 'px'; sc.style.height = H + 'px';
+    const leftEdge = SIDE_L + SIDE_W + 10, rightEdge = W - (PANEL_W + 12 + 10), wide = rightEdge - leftEdge > 360;
+    VX = wide ? (leftEdge + rightEdge) / 2 : W / 2; VY = H / 2;
+    diaEl.max = Math.max(160, Math.floor(Math.min((wide ? rightEdge - leftEdge : W) - 40, H - 40)));
+    if (+diaEl.value > +diaEl.max) diaEl.value = diaEl.max;
+    setDiameter(+diaEl.value);
+  }
+  diaEl.addEventListener('input', () => setDiameter(+diaEl.value));
+  $('clear').addEventListener('click', () => { frees = []; traps.length = 0; });
+  $('pause').addEventListener('click', () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; });
+  $('dark').addEventListener('click', () => { dark = !dark; applyTheme(); });
+  $('surf').addEventListener('click', () => { surfOn = !surfOn; $('surf').textContent = 'Surface: ' + (surfOn ? 'on' : 'off'); });
+  addEventListener('keydown', e => {
+    if (e.code === 'Space' && !/^(BUTTON|INPUT)$/.test(e.target.tagName)) { e.preventDefault(); $('pause').click(); }
+  });
+  addEventListener('resize', resize);
+  applyTheme(); readParams(); resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
