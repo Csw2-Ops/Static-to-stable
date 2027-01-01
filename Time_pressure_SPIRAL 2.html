@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Time pressure hole</title>
+<meta name="claude:search" content="A 3D floor built from one quadrant of a Penrose diagram. Raising time pressure kinks a ray at the origin, sinks the quadrant into a curved hole where balls fall, and squeezes a flat grid into the remaining wedge.">
+<style>
+:root{--bg:#eef1f4;--ink:#17202b;--grid:#687b92;--pen:#5b3fa6;--x:#1763c9;--p:#d32215;color-scheme:light}
+:root.dark{--bg:#070b16;--ink:#dfe7f5;--grid:#7f93b5;--pen:#b39bff;--x:#59a6ff;--p:#ff6b57;color-scheme:dark}
+html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:13px/1.4 "Avenir Next",system-ui,sans-serif;display:flex;flex-direction:column;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+canvas{flex:1;min-height:0;width:100%;touch-action:none;cursor:grab}
+.bar{display:flex;flex-wrap:wrap;gap:6px 12px;padding:8px 12px;align-items:center}
+select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--grid);border-radius:4px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--grid);border-radius:4px;padding:4px 10px;cursor:pointer}
+#info{padding:0 12px 8px;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Floor with a curved hole. Drag to orbit, scroll or pinch to zoom."></canvas>
+<div class="bar">
+<label>Time pressure <input id="press" type="range" min="0" max="100" value="10"></label>
+<label>Lift <input id="lift" type="range" min="0" max="2" step=".01" value="1"></label>
+<label>Depth <input id="order" type="range" min="1" max="3" value="1"></label>
+<span id="turns">1 turn per cylinder</span>
+<label>Cylinder gap <input id="gap" type="range" min="0" max="4" step=".1" value="1"></label>
+<button class="rot">Turn A 0°</button><button class="rot">Turn B 0°</button><button class="rot">Turn C 0°</button><button class="rot">Turn D 0°</button>
+<button id="lamp">Balls off</button><button id="grav">Gravity balls off</button><button id="top">Top</button><button id="side">Side</button><button id="iso">Angled</button>
+<button id="pause">Pause</button><button id="dark">Dark mode</button>
+</div>
+<div id="info"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), g=cv.getContext('2d');
+const L=8, RAD=10, DEPTH=5, Q=Math.PI/2, S=3;
+const C=1.5, RAD_C=3/Math.SQRT2; const turns=[0,0,0,0]; let cyls=[], total=12, track, lights=[], lit=true;
+let az=-.5, el=.65, zoom=1, paused=false, m=0;
+
+// Unit U-shapes, traced exactly as drawn (y points up)
+const U={A:[[0,0],[0,1],[1,1],[1,0]],B:[[1,1],[0,1],[0,0],[1,0]],C:[[1,1],[1,0],[0,0],[0,1]],D:[[0,0],[1,0],[1,1],[0,1]]};
+// Children in green-arrow order: [letter, quadrant x, quadrant y]
+const R={A:[['D',0,0],['A',0,1],['A',1,1],['B',1,0]],B:[['C',1,1],['B',0,1],['B',0,0],['A',1,0]],
+C:[['B',1,1],['C',1,0],['C',0,0],['D',0,1]],D:[['A',0,0],['D',1,0],['D',1,1],['C',0,1]]};
+
+// Points are [x,y,greens passed]; a green arrow raises the level by one
+function build(l,n,x,y,s,out,st,green){
+  if(n==1){U[l].forEach((p,i)=>{if(i==0&&green)st.z++;out.push([x+s*(.25+.5*p[0]),y+s*(.25+.5*p[1]),st.z,i==0&&green])});return}
+  R[l].forEach((c,i)=>build(c[0],n-1,x+c[1]*s/2,y+c[2]*s/2,s/2,out,st,i?true:green));
+}
+const DEG=Math.PI/180, LEAD=45; // degrees the line has left -x when the floor snaps at 50%
+const lineDeg=()=>LEAD*Math.min(1,$('press').value/50)+(260-LEAD)*m; // angle between -x and the pressure line
+const phi=()=>m>0?lineDeg()*DEG:0; // the floor stays flat until the snap
+function hole(p,q){ // p = radius, q = angle fraction from -x, both 0..L
+  const r=p/L*RAD, a=Math.PI-q/L*phi();
+  return [r*Math.cos(a), r*Math.sin(a), -DEPTH*m*Math.sin(Math.PI*p/L)*Math.sin(Math.PI*q/L)];
+}
+function pen(x,t){
+  const u=(Math.atan(t+x)+Q)/Q, v=(Q-Math.atan(t-x))/Q;
+  return hole(L*Math.max(u,v), L*Math.atan2(v,u)/Q);
+}
+// Ray angles in degrees. y, +x and -y share the space between time pressure and -x equally
+// until +x has moved 90 degrees; after that only y moves, squeezed between time pressure and x
+function rays(){
+  const t=180-phi()/DEG;
+  if(t>=0){const gap=(180+t)/4; return {t, y:t-gap, x:t-2*gap, ny:t-3*gap}}
+  return {t, y:(t-90)/2, x:-90, ny:-135};
+}
+const dir=a=>[Math.cos(a*DEG),Math.sin(a*DEG),0];
+// each sector gets its own oblique grid; the x-y sector also rises, mirroring the hole
+function sector(a1,a2,col,lift){
+  const e=dir(a1), f=dir(a2), cs=e[0]*f[0]+e[1]*f[1];
+  const at=(a,b)=>{const x=a*e[0]+b*f[0], y=a*e[1]+b*f[1];
+    const z=lift&&(a||b)? lift*Math.sin(Math.PI*Math.min(1,Math.hypot(x,y)/RAD))*Math.sin(Math.min(Math.PI,2*Math.atan2(b,a))):0;
+    return [x,y,z]};
+  for(let k=0;k<=30;k++){
+    const D=RAD*RAD-k*k*(1-cs*cs); if(D<0) break;
+    const lo=Math.max(0,-k*cs-Math.sqrt(D)), hi=-k*cs+Math.sqrt(D); if(hi<=lo) continue;
+    const line=swap=>Array.from({length:41},(_,i)=>{const v=lo+(hi-lo)*i/40; return swap?at(v,k):at(k,v)});
+    poly(line(false),col,.8); poly(line(true),col,.8);
+  }
+}
+let show={grav:true};
+
+function project([x,y,z]){
+  const X=x*Math.cos(az)-y*Math.sin(az), Y=x*Math.sin(az)+y*Math.cos(az);
+  const depth=Y*Math.cos(el)-z*Math.sin(el), up=Y*Math.sin(el)+z*Math.cos(el);
+  const k=Math.min(cv.clientWidth,cv.clientHeight*1.3)/Math.max(23,total*1.5)*zoom*60/Math.max(60+depth,5);
+  return [cv.clientWidth/2+X*k, cv.clientHeight/2-up*k, k];
+}
+function poly(pts,col,w){
+  g.beginPath(); pts.forEach((p,i)=>{const q=project(p); g[i?'lineTo':'moveTo'](q[0],q[1])});
+  g.strokeStyle=col; g.lineWidth=w; g.stroke();
+}
+function text(t,p,col){const q=project(p); g.fillStyle=col; g.font='600 15px Georgia,serif'; g.textAlign='center'; g.fillText(t,q[0],q[1])}
+
+const engine=Matter.Engine.create({gravity:{x:0,y:0}});
+function rebuild(){
+  const depth=+$('order').value, hz=S*$('lift').value, gap=+$('gap').value;
+  // always four cylinders; depth adds turns inside each one: 1, 4, 16
+  const seq=['A','B','C','D'], loops=4**(depth-1), N=48*loops;
+  $('turns').textContent=`${loops} turn${loops>1?'s':''} per cylinder`;
+  let T=p=>p; const pts=[[0,0,0,false]];
+  cyls=seq.map((l,k)=>{
+    const base=k*(hz+gap), joint=pts.at(-1), n4=turns[k];
+    if(n4){ // turn this cylinder and all above it about the joint
+      const prev=T, [co,si]=[[1,0],[0,1],[-1,0],[0,-1]][n4], [px,py]=joint;
+      T=p=>{const [a,b]=prev(p); return [px+co*(a-px)-si*(b-py), py+si*(a-px)+co*(b-py)]};
+    }
+    const [cx,cy]=T([C,C]), start=Math.atan2(joint[1]-cy,joint[0]-cx);
+    if(k) pts.push([joint[0],joint[1],base,true]); // cross the gap to the next cylinder
+    for(let i=1;i<=N;i++){ // full clockwise turns while rising
+      const a=start-4*Q*i/48;
+      pts.push([cx+RAD_C*Math.cos(a), cy+RAD_C*Math.sin(a), base+hz*i/N, false]);
+    }
+    return {l,base,hz,cx,cy,turn:-1,end:pts.at(-1)[2]};
+  });
+  total=cyls.at(-1).base+hz;
+  const mid=k=>(Math.min(...cyls.map(q=>q[k]))+Math.max(...cyls.map(q=>q[k])))/2, ox=mid('cx'), oy=mid('cy'), oz=total/2;
+  pts.forEach(p=>{p[0]-=ox; p[1]-=oy; p[2]-=oz});
+  cyls.forEach(q=>{q.cx-=ox; q.cy-=oy; q.base-=oz});
+  const len=[0]; pts.forEach((p,i)=>{if(i){const o=pts[i-1]; len.push(len[i-1]+(p[3]?0:1)*Math.hypot(p[0]-o[0],p[1]-o[1],p[2]-o[2]))}});
+  track={pts,len,total:len.at(-1)};
+  lights.forEach(b=>Matter.Composite.remove(engine.world,b)); lights=[]; looped=false; // only the arrows add balls
+}
+function addBall(d){
+  const b=Matter.Bodies.circle(d,100,.01,{frictionAir:0,collisionFilter:{mask:0}});
+  b.lap=0; Matter.Composite.add(engine.world,b); lights.push(b);
+}
+// one arrow reaches 0,0,0 every PERIOD frames; its arrival adds a ball and shoves them all up the path
+const PERIOD=54; let tick=0, looped=false;
+const LAPS=['#f08a00','#0aa6c2','#e0245e','#7a3df0','#8a9a00']; // one colour per trip up
+const ball=(x,y)=>{const b=Matter.Bodies.circle(x,y,.05,{frictionAir:0,collisionFilter:{mask:0}}); Matter.Composite.add(engine.world,b); return b};
+const rim=()=>{const r=.3+Math.random()*(L-.6); return Math.random()<.5?{x:r,y:L-.3}:{x:L-.3,y:r}};
+const gballs=Array.from({length:18},(_,i)=>{const p=rim(); return {body:ball(p.x,p.y),age:i*30}});
+function step(){
+  const P=+$('press').value, push=++tick%PERIOD==0?.06*P/100:0;
+  if(push&&!looped&&lights.length<900) addBall(0); // feed stops once the loop closes
+  lights.forEach(b=>Matter.Body.setVelocity(b,{x:b.velocity.x*.97+push,y:0}));
+  gballs.forEach(o=>{ // downhill on the hole surface
+    const {x,y}=o.body.position, k=.0016*m;
+    Matter.Body.setVelocity(o.body,{x:o.body.velocity.x*.985+k*Math.cos(Math.PI*x/L)*Math.sin(Math.PI*y/L), y:o.body.velocity.y*.985+k*Math.sin(Math.PI*x/L)*Math.cos(Math.PI*y/L)});
+    if(++o.age>560){o.age=0; Matter.Body.setPosition(o.body,rim()); Matter.Body.setVelocity(o.body,{x:0,y:0})}
+  });
+  Matter.Engine.update(engine,1000/60);
+  lights.forEach(b=>{ // out of the top of D, straight into the bottom of A
+    if(b.position.x>=track.total){Matter.Body.setPosition(b,{x:b.position.x-track.total,y:b.position.y}); b.lap++; looped=true}
+  });
+}
+
+function draw(){
+  const css=getComputedStyle(document.documentElement), c=n=>css.getPropertyValue(n);
+  const d=devicePixelRatio||1, w=cv.clientWidth, h=cv.clientHeight;
+  cv.width=w*d; cv.height=h*d; g.setTransform(d,0,0,d,0,0);
+  const P=+$('press').value, th=Math.PI-lineDeg()*DEG, e=[Math.cos(th),Math.sin(th),0];
+  const R4=rays();
+  sector(R4.x,R4.y,c('--grid'),DEPTH*m);
+  sector(R4.y,R4.t,c('--grid')); sector(-180,R4.ny,c('--grid')); sector(R4.ny,R4.x,c('--grid'));
+  const arc=Array.from({length:121},(_,i)=>[RAD*Math.cos(i*Q/30),RAD*Math.sin(i*Q/30),0]); poly(arc,c('--ink'),1.5);
+  if(m>0){
+    const N=50, list=[0,.2,.4,.65,1,1.5,2.3,4,9];
+    list.forEach(n=>{
+      if(n) poly(Array.from({length:N+1},(_,i)=>pen(-n,n*(2*i/N-1))),c('--pen'),1.2);
+      (n?[n,-n]:[0]).forEach(t=>poly([...Array.from({length:N},(_,i)=>pen(-n-Math.tan(Q*.999*i/N),t)),[0,0,0]],c('--pen'),1.2));
+    });
+    text('i⁰',[.2,-.7,0],c('--ink')); text('diagram centre',pen(0,0).map((v,i)=>i<2?v*1.12:0),c('--ink'));
+  }
+  const dot=(p,col)=>{const q=project(p); g.fillStyle=col; g.beginPath(); g.arc(q[0],q[1],Math.max(3,q[2]*.14),0,7); g.fill()};
+  if(show.grav&&m>0) gballs.forEach(({body})=>dot(hole(body.position.x,body.position.y),'#9b6cff'));
+  poly([[0,0,-DEPTH-1],[0,0,Math.max(5,total/2+1)]],c('--ink'),1.5); text('z',[0,0,Math.max(5,total/2+1)+.6],c('--ink'));
+  const axis=(a,label,col,ticks)=>{
+    const d=dir(a), along=k=>[d[0]*k,d[1]*k,0];
+    poly([along(0),along(11)],col,3); text(label,along(11.8),col);
+    if(ticks) for(let k=2;k<=RAD;k+=2){const p=along(k); dot(p,col); text((a==180?'−':'')+k,[p[0]-d[1]*.8,p[1]+d[0]*.8,0],col)}
+  };
+  axis(R4.x,'x',c('--x'),true); axis(R4.y,'y',c('--ink'),false); axis(R4.ny,'−y',c('--ink'),false);
+  axis(180,'−x',c('--x'),true);
+  const a=lineDeg();
+  if(a>0){
+    poly(Array.from({length:61},(_,i)=>{const r=(180-a*i/60)*DEG; return [5*Math.cos(r),5*Math.sin(r),0]}),c('--p'),1.5);
+    const h=(180-a/2)*DEG; text(a.toFixed(0)+'°',[6*Math.cos(h),6*Math.sin(h),0],c('--p'));
+  }
+  // time pressure: pulses and arrowheads travel IN toward 0,0,0
+  poly([[RAD*e[0],RAD*e[1],0],[0,0,0]],c('--p'),3); text('time pressure',[9*e[0],9*e[1]+.8,0],c('--p'));
+  if(P>0){
+    const phase=(tick%PERIOD)/PERIOD, size=.2+P/200;
+    for(let i=1;i<=10;i++){
+      const d=i-phase, at=(o,n)=>[e[0]*(d+o)-e[1]*n, e[1]*(d+o)+e[0]*n, 0];
+      poly([at(.4,-size),at(0,0),at(.4,size)],c('--p'),1+P/50);
+    }
+    const u=phase*1.2; poly([[-.3,0,u],[0,0,u+.4],[.3,0,u]],c('--p'),1+P/50);
+  }
+  cyls.forEach(q=>{
+    const ring=(a,z)=>[q.cx+RAD_C*Math.cos(a),q.cy+RAD_C*Math.sin(a),z];
+    [q.base,q.base+q.hz].forEach(z=>poly(Array.from({length:33},(_,i)=>ring(i*Math.PI/16,z)),c('--grid'),1));
+    for(let k=0;k<8;k++) poly([ring(k*Math.PI/4,q.base),ring(k*Math.PI/4,q.base+q.hz)],c('--grid'),.5);
+    if(cyls.length<=16) text(q.l,[q.cx+RAD_C+.8,q.cy+RAD_C*.3,q.base+q.hz/2],c('--ink'));
+  });
+  track.pts.forEach((p,i)=>{if(i) poly([track.pts[i-1],p],p[3]?'#149c34':'#d400d4',2)});
+  if(lit) lights.forEach(b=>{
+    const d=b.position.x; let i=1, hi=track.len.length-1; while(i<hi){const j=(i+hi)>>1; if(track.len[j]<d) i=j+1; else hi=j}
+    const t=(d-track.len[i-1])/(track.len[i]-track.len[i-1]||1);
+    const q=project([0,1,2].map(j=>track.pts[i-1][j]+(track.pts[i][j]-track.pts[i-1][j])*t)), r=Math.max(4,q[2]*.2);
+    g.fillStyle=LAPS[b.lap%LAPS.length]; g.beginPath(); g.arc(q[0],q[1],r,0,7); g.fill();
+  });
+  const deg=phi()*180/Math.PI;
+  const gap=R4.y-R4.x;
+  $('info').textContent=`Line ${lineDeg().toFixed(0)}° from −x${m>0?'':' (floor snaps at 50%)'} | x moved ${(-R4.x).toFixed(0)}° | x to y gap ${gap.toFixed(0)}° | ${R4.t<0?`building pressure ×${(45/gap).toFixed(1)}`:'evenly spaced'} | hump and hole ${(DEPTH*m).toFixed(1)} | ${lights.length} pressure balls | highest trip ${lights.reduce((a,b)=>Math.max(a,b.lap+1),0)}`;
+}
+function frame(){
+  m=Math.max(0,($('press').value-50)/50);
+  if(!paused) step();
+  draw(); requestAnimationFrame(frame);
+}
+const view=(a,e)=>()=>{az=a; el=e; zoom=1};
+$('top').onclick=view(0,Q); $('side').onclick=view(0,0); $('iso').onclick=view(-.5,.65);
+$('order').oninput=$('gap').oninput=$('lift').oninput=rebuild;
+document.querySelectorAll('.rot').forEach((btn,k)=>btn.onclick=()=>{
+  turns[k]=(turns[k]+1)%4; btn.textContent=`Turn ${'ABCD'[k]} ${turns[k]*90}°`; rebuild()});
+$('lamp').onclick=e=>{lit=!lit; e.target.textContent=lit?'Balls off':'Balls on'};
+for(const [id,name] of [['grav','Gravity balls']])
+  $(id).onclick=e=>{show[id]=!show[id]; e.target.textContent=name+(show[id]?' off':' on')};
+$('pause').onclick=e=>{paused=!paused; e.target.textContent=paused?'Play':'Pause'};
+function setDark(v){document.documentElement.classList.toggle('dark',v); $('dark').textContent=v?'Light mode':'Dark mode'}
+$('dark').onclick=()=>setDark(!document.documentElement.classList.contains('dark'));
+const ptr=new Map(), zoomBy=f=>zoom=Math.min(8,Math.max(.4,zoom*f));
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId,e)};
+cv.onpointerup=cv.onpointercancel=e=>ptr.delete(e.pointerId);
+cv.onpointermove=e=>{
+  const o=ptr.get(e.pointerId); if(!o) return;
+  const p=[...ptr.values()].find(p=>p.pointerId!=e.pointerId);
+  if(p) zoomBy(Math.hypot(e.clientX-p.clientX,e.clientY-p.clientY)/(Math.hypot(o.clientX-p.clientX,o.clientY-p.clientY)||1));
+  else {az+=(e.clientX-o.clientX)*.008; el=Math.max(-Q,Math.min(Q,el+(e.clientY-o.clientY)*.008))}
+  ptr.set(e.pointerId,e);
+};
+cv.addEventListener('wheel',e=>{e.preventDefault(); zoomBy(Math.exp(-e.deltaY*.001))},{passive:false});
+setDark(matchMedia('(prefers-color-scheme: dark)').matches);
+rebuild(); frame();
+</script>
+</body>
+</html>
